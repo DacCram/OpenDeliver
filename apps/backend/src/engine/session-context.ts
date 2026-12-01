@@ -89,6 +89,8 @@ const TRACKER_HOST_SUFFIXES = [
 const BANDWIDTH_ALLOWLIST_TERMS = [
   'payment',
   'checkout',
+  'applepay',
+  'apple-pay',
   'qr',
   'captcha',
   'challenge',
@@ -167,6 +169,8 @@ export class SessionContextService {
   private readonly env: EnvConfig;
   private readonly contexts = new Map<string, BrowserContext>();
   private readonly bandwidthStats = new Map<string, BandwidthSaverStats>();
+  private lifetimeBlockedRequests = 0;
+  private lifetimeEstimatedBytesSaved = 0;
   private browser: Browser | null = null;
   private launchPromise: Promise<Browser> | null = null;
 
@@ -181,7 +185,7 @@ export class SessionContextService {
 
     if (!this.launchPromise) {
       this.launchPromise = launchChromium({
-        headless: this.env.PLAYWRIGHT_HEADLESS ?? true
+        headless: this.env.BROWSER_HEADLESS
       })
         .then((browser) => {
           this.browser = browser;
@@ -206,7 +210,7 @@ export class SessionContextService {
     const blockedResourceTypes = Array.from(
       parseBlockedResourceTypes(this.env.PROXY_BLOCKED_RESOURCE_TYPES)
     );
-    const stats = runId
+    const activeTotals = runId
       ? (this.bandwidthStats.get(runId) ?? {
           blockedRequests: 0,
           estimatedBytesSaved: 0,
@@ -218,14 +222,18 @@ export class SessionContextService {
             estimatedBytesSaved: total.estimatedBytesSaved + entry.estimatedBytesSaved,
             blockedByResourceType: total.blockedByResourceType
           }),
-          { blockedRequests: 0, estimatedBytesSaved: 0, blockedByResourceType: {} }
+          {
+            blockedRequests: this.lifetimeBlockedRequests,
+            estimatedBytesSaved: this.lifetimeEstimatedBytesSaved,
+            blockedByResourceType: {}
+          }
         );
 
     return {
       enabled: this.env.PROXY_SAVE_BANDWIDTH,
       blockedResourceTypes,
-      blockedRequests: stats.blockedRequests,
-      estimatedBytesSaved: stats.estimatedBytesSaved
+      blockedRequests: activeTotals.blockedRequests,
+      estimatedBytesSaved: activeTotals.estimatedBytesSaved
     };
   }
 
@@ -309,7 +317,18 @@ export class SessionContextService {
     return this.contexts.size;
   }
 
+  private archiveBandwidthStats(runId: string): void {
+    const stats = this.bandwidthStats.get(runId);
+    if (!stats) {
+      return;
+    }
+    this.lifetimeBlockedRequests += stats.blockedRequests;
+    this.lifetimeEstimatedBytesSaved += stats.estimatedBytesSaved;
+    this.bandwidthStats.delete(runId);
+  }
+
   async closeRunContext(runId: string): Promise<void> {
+    this.archiveBandwidthStats(runId);
     const context = this.contexts.get(runId);
     if (!context) {
       return;
@@ -319,6 +338,9 @@ export class SessionContextService {
   }
 
   async closeAll(): Promise<void> {
+    for (const runId of this.bandwidthStats.keys()) {
+      this.archiveBandwidthStats(runId);
+    }
     const entries = Array.from(this.contexts.entries());
     this.contexts.clear();
 

@@ -36,7 +36,8 @@ export function registerAuthRoutes(
       }
 
       const token = createSessionToken(env.SESSION_SECRET);
-      reply.setCookie(SESSION_COOKIE_NAME, token, buildSessionCookieOptions(env));
+      const isHttps = request.protocol === 'https';
+      reply.setCookie(SESSION_COOKIE_NAME, token, buildSessionCookieOptions(env, isHttps));
 
       const response: AuthSessionResponse = {
         authenticated: true,
@@ -48,8 +49,9 @@ export function registerAuthRoutes(
     }
   );
 
-  app.post('/api/auth/logout', async (_request, reply) => {
-    reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+  app.post('/api/auth/logout', async (request, reply) => {
+    const isHttps = request.protocol === 'https';
+    reply.clearCookie(SESSION_COOKIE_NAME, buildSessionCookieOptions(env, isHttps));
     return { ok: true };
   });
 

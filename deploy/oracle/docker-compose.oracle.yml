@@ -5,12 +5,16 @@ services:
       dockerfile: Dockerfile
     image: opendeliver:latest
     restart: unless-stopped
+    shm_size: "1gb"
+    mem_limit: 4g
     env_file:
-      - ../../.env
+      - path: ../../.env
+        required: false
     environment:
       NODE_ENV: production
       PORT: 3000
       HOST: 0.0.0.0
+      TRUST_PROXY: "true"
       DATA_DIR: /data
       DATABASE_URL: file:/data/opendeliver.db
       STORAGE_STATE_DIR: /data/states
@@ -42,7 +46,7 @@ services:
     depends_on:
       - opendeliver
     environment:
-      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?Set PUBLIC_DOMAIN to your DuckDNS or sslip.io hostname}
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-localhost}
     ports:
       - "80:80"
       - "443:443"
@@ -60,7 +64,7 @@ services:
     profiles: ["tunnel"]
     depends_on:
       - opendeliver
-    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN}
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-}
     networks:
       - opendeliver_private
 

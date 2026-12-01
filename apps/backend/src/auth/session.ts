@@ -90,12 +90,15 @@ export function verifySessionToken(
   }
 }
 
-export function buildSessionCookieOptions(env: EnvConfig): CookieSerializeOptions {
+export function buildSessionCookieOptions(
+  env: EnvConfig,
+  isHttpsRequest = false
+): CookieSerializeOptions {
   return {
     httpOnly: true,
     sameSite: 'lax',
     path: '/',
-    secure: env.COOKIE_SECURE || env.NODE_ENV === 'production',
+    secure: env.COOKIE_SECURE || env.NODE_ENV === 'production' || isHttpsRequest,
     maxAge: Math.floor(DEFAULT_SESSION_TTL_MS / 1000)
   };
 }

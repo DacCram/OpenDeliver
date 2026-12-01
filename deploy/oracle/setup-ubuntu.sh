@@ -13,7 +13,7 @@ if [[ "$(uname -m)" != "aarch64" && "$(uname -m)" != "arm64" ]]; then
 fi
 
 sudo apt-get update
-sudo apt-get install -y ca-certificates curl gnupg ufw
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg ufw iptables-persistent
 
 if ! command -v docker >/dev/null 2>&1; then
   sudo install -m 0755 -d /etc/apt/keyrings
@@ -48,17 +48,48 @@ if ! grep -q "^${SWAPFILE_PATH} " /etc/fstab; then
   echo "${SWAPFILE_PATH} none swap sw 0 0" | sudo tee -a /etc/fstab >/dev/null
 fi
 
+# Ensure UID 1000 (node inside container) owns persistent data directory
 sudo mkdir -p "${DATA_HOST_DIR}/states"
 sudo chown -R 1000:1000 "${DATA_HOST_DIR}"
 sudo chmod 750 "${DATA_HOST_DIR}" "${DATA_HOST_DIR}/states"
 
 sudo ufw allow OpenSSH
+
+open_iptables_port() {
+  local proto="$1"
+  local port="$2"
+  if sudo iptables -C INPUT -p "${proto}" --dport "${port}" -j ACCEPT 2>/dev/null; then
+    return 0
+  fi
+
+  # Oracle Ubuntu images include an explicit REJECT rule in INPUT; insert ACCEPT before it.
+  local reject_line
+  reject_line="$(sudo iptables -L INPUT --line-numbers -n | awk '/REJECT|DROP/ {print $1; exit}')"
+  if [[ -n "${reject_line}" ]]; then
+    sudo iptables -I INPUT "${reject_line}" -p "${proto}" --dport "${port}" -j ACCEPT
+  else
+    sudo iptables -A INPUT -p "${proto}" --dport "${port}" -j ACCEPT
+  fi
+}
+
 if [[ "${ENABLE_CADDY_PORTS}" == "true" ]]; then
   sudo ufw allow 80/tcp
   sudo ufw allow 443/tcp
   sudo ufw allow 443/udp
-  echo "Also allow TCP 80 and 443 in the Oracle Cloud security list or network security group."
+
+  open_iptables_port tcp 80
+  open_iptables_port tcp 443
+  open_iptables_port udp 443
+
+  if command -v netfilter-persistent >/dev/null 2>&1; then
+    sudo netfilter-persistent save
+  elif [[ -d /etc/iptables ]]; then
+    sudo iptables-save | sudo tee /etc/iptables/rules.v4 >/dev/null
+  fi
+
+  echo "Also allow TCP 80 and 443 in the Oracle Cloud VCN Security List or NSG."
 fi
+
 sudo ufw --force enable
 
 cat <<'NEXT_STEPS'
@@ -71,6 +102,7 @@ nano .env
 Set at least:
 NODE_ENV=production
 MOCK_MODE=false
+TRUST_PROXY=true
 COOKIE_SECURE=true
 OWNER_ACCESS_SECRET=<replace-with-a-long-random-value>
 SESSION_SECRET=<replace-with-a-long-random-value>

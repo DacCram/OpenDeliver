@@ -15,7 +15,11 @@ const EnvSchema = z.object({
 
   OWNER_ACCESS_SECRET: z.string().min(8).default('change-me-to-a-long-random-passphrase'),
   SESSION_SECRET: z.string().min(8).default('change-me-to-a-32-char-random-hex-secret'),
-  COOKIE_SECURE: strictBooleanString('false'),
+  COOKIE_SECURE: z
+    .enum(['true', 'false', ''])
+    .optional()
+    .transform((value) => (value === undefined || value === '' ? undefined : value === 'true')),
+  TRUST_PROXY: strictBooleanString('true'),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
   LOGIN_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
@@ -27,6 +31,10 @@ const EnvSchema = z.object({
   DEFAULT_DELIVERY_ADDRESS: z.string().min(1).default('10 Example High Street, Demo Town'),
 
   PLAYWRIGHT_HEADLESS: strictBooleanString('true'),
+  BROWSER_HEADLESS: z
+    .enum(['true', 'false', ''])
+    .optional()
+    .transform((value) => (value === undefined || value === '' ? undefined : value === 'true')),
   PLAYWRIGHT_PROXY_URL: z.string().default(''),
   PROXY_URL_TEMPLATE: z.string().default(''),
   PROXY_SAVE_BANDWIDTH: z
@@ -62,10 +70,10 @@ const EnvSchema = z.object({
   EMAIL_ALIAS_PREFIX: z.string().min(1).default('opendeliver'),
   OTP_API_BASE_URL: z.string().default(''),
   OTP_API_KEY: z.string().default(''),
-  OTP_HTTP_METHOD: z.enum(['GET', 'POST']).default('POST'),
-  OTP_REQUEST_METHOD: z.enum(['GET', 'POST']).default('POST'),
-  OTP_POLL_METHOD: z.enum(['GET', 'POST']).default('GET'),
-  OTP_RELEASE_METHOD: z.enum(['GET', 'POST']).default('POST'),
+  OTP_HTTP_METHOD: z.enum(['GET', 'POST', '']).optional().transform((v) => (v === '' ? undefined : v)),
+  OTP_REQUEST_METHOD: z.enum(['GET', 'POST', '']).optional().transform((v) => (v === '' ? undefined : v)),
+  OTP_POLL_METHOD: z.enum(['GET', 'POST', '']).optional().transform((v) => (v === '' ? undefined : v)),
+  OTP_RELEASE_METHOD: z.enum(['GET', 'POST', '']).optional().transform((v) => (v === '' ? undefined : v)),
   OTP_AUTH_HEADER: z.string().default('Authorization: Bearer {apiKey}'),
   OTP_REQUEST_PATH: z.string().min(1).default('/request'),
   OTP_POLL_PATH: z.string().min(1).default('/poll/{id}'),
@@ -82,8 +90,13 @@ const EnvSchema = z.object({
 
 type ParsedEnvConfig = z.infer<typeof EnvSchema>;
 
-export type EnvConfig = Omit<ParsedEnvConfig, 'PROXY_SAVE_BANDWIDTH'> & {
+export type EnvConfig = Omit<
+  ParsedEnvConfig,
+  'PROXY_SAVE_BANDWIDTH' | 'COOKIE_SECURE' | 'BROWSER_HEADLESS'
+> & {
   PROXY_SAVE_BANDWIDTH: boolean;
+  COOKIE_SECURE: boolean;
+  BROWSER_HEADLESS: boolean;
 };
 
 /**
@@ -114,6 +127,8 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): EnvConfig {
   const proxyConfigured = Boolean(parsed.PROXY_URL_TEMPLATE.trim() || parsed.PLAYWRIGHT_PROXY_URL.trim());
   return {
     ...parsed,
+    COOKIE_SECURE: parsed.COOKIE_SECURE ?? parsed.NODE_ENV === 'production',
+    BROWSER_HEADLESS: parsed.BROWSER_HEADLESS ?? parsed.PLAYWRIGHT_HEADLESS,
     PROXY_SAVE_BANDWIDTH: parsed.PROXY_SAVE_BANDWIDTH ?? proxyConfigured,
     DATA_DIR: resolved.dataDir,
     DATABASE_URL: resolved.databaseUrl,

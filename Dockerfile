@@ -30,7 +30,10 @@ COPY apps/frontend/package.json apps/frontend/
 
 RUN npm ci --omit=dev && npm cache clean --force
 
-RUN npx patchright install-deps chromium \
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends xvfb \
+  && rm -rf /var/lib/apt/lists/* \
+  && npx patchright install-deps chromium \
   && npx patchright install chromium \
   && chmod -R o+rx /ms-playwright
 

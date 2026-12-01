@@ -52,7 +52,8 @@ const currentDir = path.dirname(fileURLToPath(import.meta.url));
 export async function buildApp(options?: { env?: EnvConfig }): Promise<AppContext> {
   const env = options?.env ?? parseEnv();
   const app = Fastify({
-    logger: env.NODE_ENV !== 'test'
+    logger: env.NODE_ENV !== 'test',
+    trustProxy: env.TRUST_PROXY
   });
 
   await app.register(helmet, {
