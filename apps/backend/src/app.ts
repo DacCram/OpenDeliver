@@ -14,6 +14,7 @@ import { createRequireOwnerAuth } from './auth/plugin.js';
 import { EventBroker } from './sse/event-broker.js';
 import { JobScheduler } from './scheduler/job-scheduler.js';
 import { SessionContextService } from './engine/session-context.js';
+import { EncryptedStorageStateStore } from './engine/storage-state-store.js';
 import { WorkflowOrchestrator } from './engine/workflow-orchestrator.js';
 import { createInboxClient } from './providers/inbox-client.js';
 import { VoucherService } from './services/voucher-service.js';
@@ -75,6 +76,7 @@ export async function buildApp(options?: { env?: EnvConfig }): Promise<AppContex
   const eventBroker = new EventBroker(repo);
   const scheduler = new JobScheduler(repo, env.SCHEDULER_POLL_INTERVAL_MS);
   const sessionContextService = new SessionContextService(env);
+  const storageStateStore = new EncryptedStorageStateStore(env);
   const voucherService = new VoucherService(repo);
   const registry = createDefaultRegistry(env);
   const inboxClient = createInboxClient(env);
@@ -84,6 +86,8 @@ export async function buildApp(options?: { env?: EnvConfig }): Promise<AppContex
     registry,
     voucherService,
     sessionContext: sessionContextService,
+    storageStateStore,
+    inboxClient,
     eventBroker,
     scheduler
   });
@@ -94,7 +98,7 @@ export async function buildApp(options?: { env?: EnvConfig }): Promise<AppContex
 
   scheduler.registerHandler('post_order_cleanup', async (job) => {
     if (job.runId) {
-      await orchestrator.executePostOrderCleanup(job.runId, job.moduleId);
+      await orchestrator.executePostOrderCleanup(job.runId, job.moduleId, job.payload);
     }
   });
 

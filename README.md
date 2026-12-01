@@ -46,19 +46,19 @@ To run live Playwright workflows against real targets:
    - `OWNER_ACCESS_SECRET` & `SESSION_SECRET`: Strong random values.
    - `COOKIE_SECURE=true` when serving behind HTTPS.
    - `DELIVERY_ALPHA_BASE_URL` / `DELIVERY_BETA_BASE_URL`: Target merchant URLs.
-   - `PLAYWRIGHT_HEADLESS`, `PLAYWRIGHT_PROXY_URL`, `PLAYWRIGHT_LOCALE`, `PLAYWRIGHT_TIMEZONE`, `PLAYWRIGHT_TIMEOUT_MS`: Browser context defaults.
-   - `INBOX_PROVIDER`: `mock`, `imap` (`IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`, `IMAP_PASS`, `IMAP_OTP_REGEX`), or `webhook` (`INBOX_WEBHOOK_URL`, `INBOX_WEBHOOK_TOKEN`).
+   - `PLAYWRIGHT_HEADLESS`, `PLAYWRIGHT_PROXY_URL`, `PROXY_URL_TEMPLATE` (supports `{sessionId}` for sticky per-run exit IPs), `STORAGE_STATE_DIR` (AES-256-GCM encrypted session state directory), `PLAYWRIGHT_LOCALE`, `PLAYWRIGHT_TIMEZONE`, `PLAYWRIGHT_TIMEOUT_MS`: Browser context defaults.
+   - `INBOX_PROVIDER`: `mock`, `imap` (`IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`, `IMAP_PASS`, `IMAP_OTP_REGEX`), `webhook` (`INBOX_WEBHOOK_URL`, `INBOX_WEBHOOK_TOKEN`), or `rest-otp` (`OTP_API_BASE_URL`, `OTP_API_KEY`, `OTP_REQUEST_PATH`, `OTP_POLL_PATH`, `OTP_RELEASE_PATH`, `OTP_CODE_REGEX`).
    - `DATABASE_URL`: `file:./data/opendeliver.db` for SQLite or `postgres://...` for PostgreSQL.
 
 ---
 
-## External JSON Selector Maps
+## External JSON Selector Maps & Codegen
 
 DOM selectors are isolated from TypeScript adapter logic in `apps/backend/selectors/*.selectors.json` and validated at load time with Zod (`apps/backend/src/adapters/selector-loader.ts`).
 
 To update selectors when a merchant UI changes:
-1. Edit the corresponding JSON file (e.g., `apps/backend/selectors/delivery-alpha.selectors.json`).
-2. Update CSS/ARIA/test-id locators without modifying adapter orchestration code.
+1. Run `npm run codegen -- https://your-target-url.example` to launch Patchright codegen interactively.
+2. Update the corresponding JSON file (e.g., `apps/backend/selectors/delivery-alpha.selectors.json`) without modifying adapter orchestration code.
 3. Restart the backend (or rebuild the container).
 
 ---

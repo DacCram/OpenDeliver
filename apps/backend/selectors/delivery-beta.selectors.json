@@ -1,13 +1,45 @@
 {
+  "urls": {
+    "homePath": "/",
+    "checkoutPath": "/cart/checkout",
+    "cleanupPath": "/profile/membership"
+  },
+  "onboarding": {
+    "triggerButton": "[data-qa='login-cta']",
+    "identifierInput": "[data-qa='login-email-input']",
+    "submitButton": "[data-qa='login-continue-btn']",
+    "otpInput": "[data-qa='verification-code-field']",
+    "otpSubmitButton": "[data-qa='verification-submit-btn']",
+    "loggedInIndicator": "[data-qa='member-badge']"
+  },
   "addressInput": "[data-qa='location-search-input'], input[placeholder*='postcode' i]",
+  "addressSuggestionItem": "[data-qa='location-autocomplete-option']",
+  "addressConfirmButton": "[data-qa='location-save-btn']",
+  "merchantSearchInput": "[data-qa='store-search-input']",
   "restaurantCard": "[data-qa='merchant-tile']",
+  "restaurantNameWithinCard": "[data-qa='merchant-title']",
+  "menuItemCard": "[data-qa='dish-card']",
+  "menuItemAddButton": "[data-qa='dish-add-btn']",
+  "modifierOption": "[data-qa='addon-checkbox']",
+  "modifierConfirmButton": "[data-qa='addon-save-btn']",
   "basketItem": "[data-qa='cart-line-item']",
+  "basketItemRemoveButton": "[data-qa='cart-line-remove']",
+  "basketCheckoutButton": "[data-qa='cart-checkout-btn']",
   "cutleryToggle": "[data-qa='utensils-switch'], input[name='utensils']",
   "voucherInput": "[data-qa='promo-code-field'], input[name='promoCode']",
   "voucherApplyBtn": "[data-qa='promo-apply-button']",
+  "voucherRemoveBtn": "[data-qa='promo-clear-button']",
   "voucherErrorBanner": "[data-qa='promo-error-message'], .promo-validation-error",
+  "subtotalPrice": "[data-qa='order-summary-subtotal']",
+  "deliveryFeePrice": "[data-qa='order-summary-delivery']",
+  "serviceFeePrice": "[data-qa='order-summary-service']",
+  "voucherDiscountPrice": "[data-qa='order-summary-discount']",
   "totalPrice": "[data-qa='order-summary-total']",
   "applePayButton": "[data-qa='express-apple-pay-btn']",
+  "paymentModal": "[data-qa='apple-pay-sheet-dialog'], [role='dialog'].apple-pay-sheet",
+  "paymentQrCanvas": "[data-qa='apple-pay-qr-code'], [data-qa='apple-pay-sheet-dialog'] canvas",
+  "paymentHandoffLink": "[data-qa='apple-pay-deeplink']",
   "challengeInterstitial": "[data-qa='security-gate'], #challenge-running",
-  "postOrderCancelLink": "[data-qa='subscription-cancel-action']"
+  "postOrderCancelLink": "[data-qa='subscription-cancel-action']",
+  "postOrderConfirmCancelButton": "[data-qa='subscription-cancel-confirm']"
 }

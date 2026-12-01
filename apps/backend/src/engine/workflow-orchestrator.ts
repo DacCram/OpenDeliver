@@ -18,11 +18,13 @@ import type { EnvConfig } from '../config/env.js';
 import type { OpenDeliverRepository } from '../db/repositories.js';
 import { MockEngine } from '../mock/mock-engine.js';
 import type { PluginRegistry } from '../plugins/registry.js';
+import type { IInboxClient } from '../providers/inbox-client.js';
 import type { JobScheduler } from '../scheduler/job-scheduler.js';
 import type { VoucherService } from '../services/voucher-service.js';
 import type { EventBroker } from '../sse/event-broker.js';
 import type { Page } from './browser-driver.js';
 import type { SessionContextService } from './session-context.js';
+import type { EncryptedStorageStateStore } from './storage-state-store.js';
 
 export interface WorkflowOrchestratorDeps {
   env: EnvConfig;
@@ -30,6 +32,8 @@ export interface WorkflowOrchestratorDeps {
   registry: PluginRegistry;
   voucherService: VoucherService;
   sessionContext: SessionContextService;
+  storageStateStore: EncryptedStorageStateStore;
+  inboxClient: IInboxClient;
   eventBroker: EventBroker;
   scheduler: JobScheduler;
 }
@@ -44,6 +48,8 @@ export class WorkflowOrchestrator {
   private readonly registry: PluginRegistry;
   private readonly voucherService: VoucherService;
   private readonly sessionContext: SessionContextService;
+  private readonly storageStateStore: EncryptedStorageStateStore;
+  private readonly inboxClient: IInboxClient;
   private readonly eventBroker: EventBroker;
   private readonly scheduler: JobScheduler;
   private readonly mockEngine: MockEngine;
@@ -56,6 +62,8 @@ export class WorkflowOrchestrator {
     this.registry = deps.registry;
     this.voucherService = deps.voucherService;
     this.sessionContext = deps.sessionContext;
+    this.storageStateStore = deps.storageStateStore;
+    this.inboxClient = deps.inboxClient;
     this.eventBroker = deps.eventBroker;
     this.scheduler = deps.scheduler;
     this.mockEngine = new MockEngine(deps.voucherService);
@@ -96,10 +104,19 @@ export class WorkflowOrchestrator {
     return run;
   }
 
-  private async getLiveContext(run: OrderRunSnapshot): Promise<AdapterSessionContext> {
+  private async getLiveContext(
+    run: OrderRunSnapshot,
+    options: { reloadSavedState?: boolean } = {}
+  ): Promise<AdapterSessionContext> {
     let page = this.livePages.get(run.runId);
     if (!page || page.isClosed()) {
-      const ctx = await this.sessionContext.createRunContext(run.runId);
+      const savedState = options.reloadSavedState
+        ? await this.storageStateStore.load(run.runId)
+        : null;
+      const ctx = await this.sessionContext.createRunContext(run.runId, {
+        proxySessionId: run.proxySessionId ?? run.runId,
+        storageState: savedState ?? undefined
+      });
       page = await ctx.newPage();
       this.livePages.set(run.runId, page);
     }
@@ -108,8 +125,21 @@ export class WorkflowOrchestrator {
       runId: run.runId,
       page,
       deliveryAddress: run.deliveryAddress,
-      currency: run.pricing.currency
+      currency: run.pricing.currency,
+      inboxClient: this.inboxClient,
+      timeoutMs: this.env.PLAYWRIGHT_TIMEOUT_MS
     };
+  }
+
+  private async persistLiveStorageState(runId: string): Promise<string | null> {
+    if (this.env.MOCK_MODE) {
+      return null;
+    }
+    const state = await this.sessionContext.exportStorageState(runId);
+    if (!state) {
+      return null;
+    }
+    return this.storageStateStore.save(runId, state);
   }
 
   private classifyError(err: unknown): { code: RunErrorCode; message: string } {
@@ -176,6 +206,8 @@ export class WorkflowOrchestrator {
       cleanupJobId: null,
       cleanupScheduledFor: null,
       handoff: null,
+      proxySessionId: runId,
+      storageStateRef: null,
       errorCode: null,
       errorMessage: null,
       stepTimings: [],
@@ -200,6 +232,8 @@ export class WorkflowOrchestrator {
           })
         : await adapter.initializeSession(await this.getLiveContext(run), input.restaurantId);
 
+      const storageStateRef = await this.persistLiveStorageState(runId);
+
       run = await this.saveAndBroadcast({
         ...run,
         state: 'review_ready',
@@ -209,6 +243,7 @@ export class WorkflowOrchestrator {
         availablePoolVouchers: initResult.poolVouchers,
         basket: initResult.basket,
         pricing: initResult.pricing,
+        storageStateRef,
         stepTimings: [
           ...run.stepTimings,
           this.completeTiming('initialize', startedAtMs, 'success')
@@ -514,9 +549,58 @@ export class WorkflowOrchestrator {
     return updated;
   }
 
+  async refreshApplePayHandoff(runId: string): Promise<OrderRunSnapshot> {
+    const run = await this.requireRun(runId);
+    const startedAtMs = Date.now();
+
+    const handoff = this.env.MOCK_MODE
+      ? this.mockEngine.createApplePayHandoff(run)
+      : await (async () => {
+          const adapter = this.registry.getOrderWorkflow(run.adapterId);
+          if (!adapter) {
+            throw new AdapterError('INTERNAL_ERROR', `Adapter "${run.adapterId}" not found.`);
+          }
+          return adapter.prepareApplePayHandoff(
+            await this.getLiveContext(run),
+            run.pricing.totalCents
+          );
+        })();
+
+    const updated = await this.saveAndBroadcast({
+      ...run,
+      state: 'awaiting_apple_pay',
+      handoff,
+      stepTimings: [
+        ...run.stepTimings,
+        this.completeTiming('apple_pay_refresh', startedAtMs, 'success')
+      ]
+    });
+
+    await this.logStep(
+      runId,
+      'info',
+      'apple_pay_refresh',
+      'Refreshed Apple Pay handoff capture.'
+    );
+    return updated;
+  }
+
   async confirmOrderPaid(runId: string): Promise<OrderRunSnapshot> {
     const run = await this.requireRun(runId);
     const startedAtMs = Date.now();
+
+    const cleanupMinutes = this.runCleanupMinutes.get(runId);
+    let storageStateRef: string | null = run.storageStateRef ?? null;
+
+    if (cleanupMinutes && cleanupMinutes > 0) {
+      const persisted = await this.persistLiveStorageState(runId);
+      if (persisted) {
+        storageStateRef = persisted;
+      }
+    } else {
+      await this.storageStateStore.delete(runId).catch(() => undefined);
+      storageStateRef = null;
+    }
 
     await this.sessionContext.closeRunContext(runId);
     this.livePages.delete(runId);
@@ -529,13 +613,16 @@ export class WorkflowOrchestrator {
     let cleanupJobId: string | null = run.cleanupJobId;
     let cleanupScheduledFor: string | null = run.cleanupScheduledFor;
 
-    const cleanupMinutes = this.runCleanupMinutes.get(runId);
     if (cleanupMinutes && cleanupMinutes > 0) {
       const scheduledJob = await this.scheduler.scheduleJob({
         type: 'post_order_cleanup',
         moduleId: run.adapterId,
         runId,
-        runAt: new Date(Date.now() + cleanupMinutes * 60_000)
+        runAt: new Date(Date.now() + cleanupMinutes * 60_000),
+        payload: {
+          proxySessionId: run.proxySessionId ?? runId,
+          storageStateRef
+        }
       });
       cleanupJobId = scheduledJob.id;
       cleanupScheduledFor = scheduledJob.runAt;
@@ -547,6 +634,7 @@ export class WorkflowOrchestrator {
       state: 'completed',
       cleanupJobId,
       cleanupScheduledFor,
+      storageStateRef,
       stepTimings: [
         ...run.stepTimings,
         this.completeTiming('confirm_paid', startedAtMs, 'success')
@@ -569,6 +657,7 @@ export class WorkflowOrchestrator {
     await this.sessionContext.closeRunContext(runId);
     this.livePages.delete(runId);
     this.runCleanupMinutes.delete(runId);
+    await this.storageStateStore.delete(runId).catch(() => undefined);
 
     if (run.cleanupJobId) {
       await this.scheduler.cancelJob(run.cleanupJobId).catch(() => undefined);
@@ -578,6 +667,7 @@ export class WorkflowOrchestrator {
       ...run,
       state: 'cancelled',
       handoff: null,
+      storageStateRef: null,
       stepTimings: [
         ...run.stepTimings,
         this.completeTiming('cancel_run', startedAtMs, 'success')
@@ -638,8 +728,13 @@ export class WorkflowOrchestrator {
     return voucher;
   }
 
-  async executePostOrderCleanup(runId: string, moduleId: string): Promise<void> {
+  async executePostOrderCleanup(
+    runId: string,
+    moduleId: string,
+    payload?: Record<string, unknown>
+  ): Promise<void> {
     if (this.env.MOCK_MODE) {
+      await this.storageStateStore.delete(runId).catch(() => undefined);
       await this.logStep(
         runId,
         'info',
@@ -655,9 +750,18 @@ export class WorkflowOrchestrator {
     }
 
     const run = await this.requireRun(runId);
+    const runWithProxy: OrderRunSnapshot = {
+      ...run,
+      proxySessionId:
+        typeof payload?.proxySessionId === 'string'
+          ? payload.proxySessionId
+          : (run.proxySessionId ?? runId)
+    };
+
     try {
-      const ctx = await this.getLiveContext(run);
+      const ctx = await this.getLiveContext(runWithProxy, { reloadSavedState: true });
       await adapter.runPostOrderCleanup(ctx);
+      await this.storageStateStore.delete(runId).catch(() => undefined);
       await this.logStep(
         runId,
         'success',

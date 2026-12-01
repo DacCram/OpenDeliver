@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   CheckCircle2,
@@ -94,9 +94,13 @@ export function OrderReviewView({
     return () => window.clearInterval(timer);
   }, []);
 
+  const onRunUpdatedRef = useRef(onRunUpdated);
+  onRunUpdatedRef.current = onRunUpdated;
+  const currentRunId = run?.runId ?? null;
+
   // Load initial logs + subscribe to SSE stream for the active run
   useEffect(() => {
-    if (!run) {
+    if (!currentRunId) {
       setLogs([]);
       return;
     }
@@ -104,18 +108,18 @@ export function OrderReviewView({
     let cancelled = false;
 
     api
-      .getRunDetail(run.runId)
+      .getRunDetail(currentRunId)
       .then((detail) => {
         if (!cancelled) {
           setLogs(detail.logs);
-          onRunUpdated(detail.run);
+          onRunUpdatedRef.current(detail.run);
         }
       })
       .catch(() => {
         // Ignore transient detail fetch errors; SSE will still stream
       });
 
-    const source = new EventSource(`/api/runs/${encodeURIComponent(run.runId)}/events`, {
+    const source = new EventSource(`/api/runs/${encodeURIComponent(currentRunId)}/events`, {
       withCredentials: true
     });
 
@@ -134,7 +138,7 @@ export function OrderReviewView({
     source.addEventListener('state', (event) => {
       try {
         const updated = JSON.parse((event as MessageEvent<string>).data) as OrderRunSnapshot;
-        onRunUpdated(updated);
+        onRunUpdatedRef.current(updated);
       } catch {
         // Ignore malformed SSE payload
       }
@@ -144,22 +148,25 @@ export function OrderReviewView({
       cancelled = true;
       source.close();
     };
-  }, [run?.runId]);
+  }, [currentRunId]);
+
+  const runVoucherMode = run?.voucherMode;
+  const runVoucherCode = run?.voucherCode ?? '';
+  const runVoucherVaultId = run?.voucherVaultId ?? '';
+  const defaultPoolCode = run?.availablePoolVouchers[0]?.code ?? '';
 
   // Sync voucher UI controls when run changes
   useEffect(() => {
-    if (!run) return;
-    if (run.voucherMode === 'custom') {
+    if (!currentRunId || !runVoucherMode) return;
+    if (runVoucherMode === 'custom') {
       setVoucherTab('custom');
-      setCustomVoucherInput(run.voucherCode ?? '');
-      setSelectedVaultId(run.voucherVaultId ?? '');
+      setCustomVoucherInput(runVoucherCode);
+      setSelectedVaultId(runVoucherVaultId);
     } else {
       setVoucherTab('pool');
-      setSelectedPoolCode(
-        run.voucherCode ?? run.availablePoolVouchers[0]?.code ?? ''
-      );
+      setSelectedPoolCode(runVoucherCode || defaultPoolCode);
     }
-  }, [run?.runId, run?.voucherMode, run?.voucherCode, run?.voucherVaultId]);
+  }, [currentRunId, runVoucherMode, runVoucherCode, runVoucherVaultId, defaultPoolCode]);
 
   const currentRestaurantMenu = useMemo(() => {
     if (!run) return [];
@@ -275,6 +282,11 @@ export function OrderReviewView({
 
   async function handleConfirmPayment() {
     const res = await api.confirmPaymentCompleted(run!.runId);
+    onRunUpdated(res.run);
+  }
+
+  async function handleRefreshApplePayHandoff() {
+    const res = await api.refreshApplePayHandoff(run!.runId);
     onRunUpdated(res.run);
   }
 
@@ -748,6 +760,7 @@ export function OrderReviewView({
           handoff={run.handoff}
           onClose={() => setHandoffModalOpen(false)}
           onConfirmPayment={handleConfirmPayment}
+          onRefreshCapture={handleRefreshApplePayHandoff}
         />
       )}
     </div>

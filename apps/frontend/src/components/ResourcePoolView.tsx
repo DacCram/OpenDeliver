@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Boxes,
   Check,
@@ -59,7 +59,7 @@ export function ResourcePoolView({
     }
   }, [initialPoolId, poolModules, selectedPoolId]);
 
-  async function loadData() {
+  const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -75,11 +75,11 @@ export function ResourcePoolView({
     } finally {
       setLoading(false);
     }
-  }
+  }, [selectedPoolId]);
 
   useEffect(() => {
-    loadData();
-  }, [selectedPoolId]);
+    void loadData();
+  }, [loadData]);
 
   async function copyText(text: string, key: string) {
     try {

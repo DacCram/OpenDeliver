@@ -10,6 +10,8 @@ import {
   type VoucherRecord
 } from '@opendeliver/shared';
 import type { Page } from '../engine/browser-driver.js';
+import type { IInboxClient } from '../providers/inbox-client.js';
+import { JsonStepExecutor, StepExecutionError } from './json-step-executor.js';
 import type { SelectorMap } from './selector-loader.js';
 
 export class AdapterError extends Error {
@@ -29,6 +31,8 @@ export interface AdapterSessionContext {
   page: Page;
   deliveryAddress: string;
   currency: string;
+  inboxClient?: IInboxClient;
+  timeoutMs?: number;
 }
 
 export interface AdapterInitResult {
@@ -66,11 +70,9 @@ export interface IMerchantAdapter {
   runPostOrderCleanup(ctx: AdapterSessionContext): Promise<void>;
 }
 
-const DEFAULT_TIMEOUT_MS = 12_000;
-
 /**
- * Shared Playwright adapter template providing selector-driven DOM interactions
- * and deterministic error classification across merchant implementations.
+ * Shared Patchright adapter template delegating DOM automation to JsonStepExecutor
+ * powered by externalized JSON selector maps and classifying errors cleanly.
  */
 export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
   abstract readonly descriptor: ModuleDescriptor;
@@ -79,24 +81,27 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
   protected abstract getFallbackRestaurants(): RestaurantOption[];
   protected abstract getPoolVouchers(): VoucherRecord[];
 
-  protected async assertNoChallenge(page: Page): Promise<void> {
-    const challenge = page.locator(this.selectors.challengeInterstitial).first();
-    const visible = await challenge.isVisible().catch(() => false);
-    if (visible) {
-      throw new AdapterError(
-        'CHALLENGE_REQUIRED',
-        `${this.descriptor.name} presented an interactive verification challenge. Complete it manually before retrying.`
-      );
-    }
+  private createExecutor(timeoutMs?: number): JsonStepExecutor {
+    return new JsonStepExecutor({
+      adapterId: this.descriptor.id,
+      adapterName: this.descriptor.name,
+      baseUrl: this.baseUrl,
+      selectors: this.selectors,
+      timeoutMs
+    });
   }
 
   protected classifyPlaywrightError(err: unknown, contextLabel: string): never {
     if (err instanceof AdapterError) {
       throw err;
     }
+    if (err instanceof StepExecutionError) {
+      throw new AdapterError(err.code, err.message, err.cause ?? err);
+    }
 
     const message = err instanceof Error ? err.message : String(err);
-    if (message.toLowerCase().includes('timeout')) {
+    const lower = message.toLowerCase();
+    if (lower.includes('timeout')) {
       throw new AdapterError(
         'PLAYWRIGHT_TIMEOUT',
         `${this.descriptor.name} timed out during ${contextLabel}: ${message}`,
@@ -105,9 +110,9 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
     }
 
     if (
-      message.toLowerCase().includes('strict mode violation') ||
-      message.toLowerCase().includes('waiting for selector') ||
-      message.toLowerCase().includes('not found')
+      lower.includes('strict mode violation') ||
+      lower.includes('waiting for selector') ||
+      lower.includes('not found')
     ) {
       throw new AdapterError(
         'ADAPTER_SELECTOR_MISMATCH',
@@ -123,44 +128,19 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
     );
   }
 
-  protected async readTotalCentsFromDom(page: Page, fallbackCents: number): Promise<number> {
-    const locator = page.locator(this.selectors.totalPrice).first();
-    const isVisible = await locator.isVisible().catch(() => false);
-    if (!isVisible) {
-      return fallbackCents;
-    }
-
-    const raw = (await locator.textContent()) ?? '';
-    const numeric = raw.replace(/[^0-9.]/g, '');
-    const parsed = Number.parseFloat(numeric);
-    if (!Number.isFinite(parsed)) {
-      throw new AdapterError(
-        'ADAPTER_SELECTOR_MISMATCH',
-        `Could not parse total price from selector "${this.selectors.totalPrice}" (raw: "${raw.trim()}")`
-      );
-    }
-    return Math.round(parsed * 100);
-  }
-
   async initializeSession(
     ctx: AdapterSessionContext,
     restaurantId?: string
   ): Promise<AdapterInitResult> {
     try {
-      await ctx.page.goto(this.baseUrl, {
-        waitUntil: 'domcontentloaded',
-        timeout: DEFAULT_TIMEOUT_MS
-      });
-      await this.assertNoChallenge(ctx.page);
-
-      const addressField = ctx.page.locator(this.selectors.addressInput).first();
-      await addressField.waitFor({ state: 'visible', timeout: DEFAULT_TIMEOUT_MS });
-      await addressField.fill(ctx.deliveryAddress);
-      await addressField.press('Enter').catch(() => undefined);
+      const executor = this.createExecutor(ctx.timeoutMs);
+      await executor.navigateHome(ctx.page);
+      await executor.runOnboardingIfNeeded(ctx.page, ctx.inboxClient);
+      await executor.enterDeliveryAddress(ctx.page, ctx.deliveryAddress);
 
       const restaurants = this.getFallbackRestaurants();
       const selectedRestaurant =
-        (restaurantId ? restaurants.find((r) => r.id === restaurantId) : undefined) ??
+        (restaurantId ? restaurants.find((r: RestaurantOption) => r.id === restaurantId) : undefined) ??
         restaurants[0];
 
       if (!selectedRestaurant) {
@@ -170,14 +150,19 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
         );
       }
 
-      const basket = selectedRestaurant.menu.slice(0, 1).map((item) => ({ ...item, quantity: 1 }));
-      const pricing = calculatePricingBreakdown(
-        basket,
-        selectedRestaurant.deliveryFeeCents,
-        selectedRestaurant.serviceFeeCents,
-        null,
-        ctx.currency
-      ).breakdown;
+      await executor.searchAndSelectRestaurant(ctx.page, selectedRestaurant);
+
+      const basket = selectedRestaurant.menu
+        .slice(0, 1)
+        .map((item: BasketItem) => ({ ...item, quantity: 1 }));
+      await executor.syncBasketItems(ctx.page, basket);
+
+      const pricing = await executor.scrapePricingBreakdown(ctx.page, {
+        items: basket,
+        deliveryFeeCents: selectedRestaurant.deliveryFeeCents,
+        serviceFeeCents: selectedRestaurant.serviceFeeCents,
+        currency: ctx.currency
+      });
 
       return {
         restaurants,
@@ -196,9 +181,9 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
     restaurantId: string
   ): Promise<{ restaurant: RestaurantOption; basket: BasketItem[]; pricing: PricingBreakdown }> {
     try {
-      await this.assertNoChallenge(ctx.page);
+      const executor = this.createExecutor(ctx.timeoutMs);
       const restaurants = this.getFallbackRestaurants();
-      const restaurant = restaurants.find((r) => r.id === restaurantId);
+      const restaurant = restaurants.find((r: RestaurantOption) => r.id === restaurantId);
       if (!restaurant) {
         throw new AdapterError(
           'ADAPTER_SELECTOR_MISMATCH',
@@ -206,23 +191,18 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
         );
       }
 
-      const cards = ctx.page.locator(this.selectors.restaurantCard);
-      const cardCount = await cards.count().catch(() => 0);
-      if (cardCount > 0) {
-        const target = cards.filter({ hasText: restaurant.name }).first();
-        if (await target.isVisible().catch(() => false)) {
-          await target.click({ timeout: DEFAULT_TIMEOUT_MS });
-        }
-      }
+      await executor.searchAndSelectRestaurant(ctx.page, restaurant);
+      const basket = restaurant.menu
+        .slice(0, 1)
+        .map((item: BasketItem) => ({ ...item, quantity: 1 }));
+      await executor.syncBasketItems(ctx.page, basket);
 
-      const basket = restaurant.menu.slice(0, 1).map((item) => ({ ...item, quantity: 1 }));
-      const pricing = calculatePricingBreakdown(
-        basket,
-        restaurant.deliveryFeeCents,
-        restaurant.serviceFeeCents,
-        null,
-        ctx.currency
-      ).breakdown;
+      const pricing = await executor.scrapePricingBreakdown(ctx.page, {
+        items: basket,
+        deliveryFeeCents: restaurant.deliveryFeeCents,
+        serviceFeeCents: restaurant.serviceFeeCents,
+        currency: ctx.currency
+      });
 
       return { restaurant, basket, pricing };
     } catch (err) {
@@ -232,18 +212,18 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
 
   async updateBasket(ctx: AdapterSessionContext, items: BasketItem[]): Promise<PricingBreakdown> {
     try {
-      await this.assertNoChallenge(ctx.page);
+      const executor = this.createExecutor(ctx.timeoutMs);
+      await executor.syncBasketItems(ctx.page, items);
       const restaurant = this.getFallbackRestaurants()[0];
       const deliveryFeeCents = restaurant?.deliveryFeeCents ?? 249;
       const serviceFeeCents = restaurant?.serviceFeeCents ?? 99;
 
-      return calculatePricingBreakdown(
+      return await executor.scrapePricingBreakdown(ctx.page, {
         items,
         deliveryFeeCents,
         serviceFeeCents,
-        null,
-        ctx.currency
-      ).breakdown;
+        currency: ctx.currency
+      });
     } catch (err) {
       this.classifyPlaywrightError(err, 'updateBasket');
     }
@@ -251,15 +231,8 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
 
   async toggleCutlery(ctx: AdapterSessionContext, requested: boolean): Promise<void> {
     try {
-      await this.assertNoChallenge(ctx.page);
-      const toggle = ctx.page.locator(this.selectors.cutleryToggle).first();
-      const visible = await toggle.isVisible().catch(() => false);
-      if (visible) {
-        const isChecked = await toggle.isChecked().catch(() => false);
-        if (isChecked !== requested) {
-          await toggle.click({ timeout: DEFAULT_TIMEOUT_MS });
-        }
-      }
+      const executor = this.createExecutor(ctx.timeoutMs);
+      await executor.setCutlery(ctx.page, requested);
     } catch (err) {
       this.classifyPlaywrightError(err, 'toggleCutlery');
     }
@@ -270,31 +243,20 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
     code: string | null
   ): Promise<{ pricing: PricingBreakdown; appliedCode: string | null }> {
     try {
-      await this.assertNoChallenge(ctx.page);
-      const input = ctx.page.locator(this.selectors.voucherInput).first();
-      const applyBtn = ctx.page.locator(this.selectors.voucherApplyBtn).first();
-
-      if (code && (await input.isVisible().catch(() => false))) {
-        await input.fill(code);
-        await applyBtn.click({ timeout: DEFAULT_TIMEOUT_MS });
-
-        const errBanner = ctx.page.locator(this.selectors.voucherErrorBanner).first();
-        if (await errBanner.isVisible().catch(() => false)) {
-          const reason = ((await errBanner.textContent()) ?? 'Voucher rejected by merchant.').trim();
-          throw new AdapterError('INVALID_VOUCHER', reason);
-        }
-      }
+      const executor = this.createExecutor(ctx.timeoutMs);
+      await executor.applyVoucherCode(ctx.page, code);
 
       const restaurant = this.getFallbackRestaurants()[0];
       const deliveryFeeCents = restaurant?.deliveryFeeCents ?? 249;
       const serviceFeeCents = restaurant?.serviceFeeCents ?? 99;
-      const pricing = calculatePricingBreakdown(
-        restaurant?.menu.slice(0, 1) ?? [],
+      const fallbackItems = restaurant?.menu.slice(0, 1) ?? [];
+
+      const pricing = await executor.scrapePricingBreakdown(ctx.page, {
+        items: fallbackItems,
         deliveryFeeCents,
         serviceFeeCents,
-        null,
-        ctx.currency
-      ).breakdown;
+        currency: ctx.currency
+      });
 
       return { pricing, appliedCode: code };
     } catch (err) {
@@ -307,19 +269,16 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
     expectedTotalCents: number
   ): Promise<{ pricing: PricingBreakdown; drifted: boolean; deltaCents: number }> {
     try {
-      await this.assertNoChallenge(ctx.page);
-      const liveTotalCents = await this.readTotalCentsFromDom(ctx.page, expectedTotalCents);
-      const drift = detectTotalDrift(expectedTotalCents, liveTotalCents);
-
+      const executor = this.createExecutor(ctx.timeoutMs);
       const restaurant = this.getFallbackRestaurants()[0];
-      const pricing: PricingBreakdown = {
-        currency: ctx.currency,
-        subtotalCents: Math.max(0, liveTotalCents - (restaurant?.deliveryFeeCents ?? 0) - (restaurant?.serviceFeeCents ?? 0)),
+      const pricing = await executor.scrapePricingBreakdown(ctx.page, {
+        items: restaurant?.menu.slice(0, 1) ?? [],
         deliveryFeeCents: restaurant?.deliveryFeeCents ?? 0,
         serviceFeeCents: restaurant?.serviceFeeCents ?? 0,
-        voucherDiscountCents: 0,
-        totalCents: liveTotalCents
-      };
+        currency: ctx.currency,
+        expectedTotalCents
+      });
+      const drift = detectTotalDrift(expectedTotalCents, pricing.totalCents);
 
       return { pricing, ...drift };
     } catch (err) {
@@ -332,26 +291,42 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
     expectedTotalCents: number
   ): Promise<ApplePayHandoffPayload> {
     try {
-      await this.assertNoChallenge(ctx.page);
-      const liveTotalCents = await this.readTotalCentsFromDom(ctx.page, expectedTotalCents);
-      if (liveTotalCents !== expectedTotalCents) {
+      const executor = this.createExecutor(ctx.timeoutMs);
+      const restaurant = this.getFallbackRestaurants()[0];
+      const pricing = await executor.scrapePricingBreakdown(ctx.page, {
+        items: restaurant?.menu.slice(0, 1) ?? [],
+        deliveryFeeCents: restaurant?.deliveryFeeCents ?? 0,
+        serviceFeeCents: restaurant?.serviceFeeCents ?? 0,
+        currency: ctx.currency,
+        expectedTotalCents
+      });
+
+      if (pricing.totalCents !== expectedTotalCents) {
         throw new AdapterError(
           'TOTAL_CHANGED',
-          `Checkout total changed from ${expectedTotalCents} to ${liveTotalCents} minor units before Apple Pay handoff.`
+          `Checkout total changed from ${expectedTotalCents} to ${pricing.totalCents} minor units before Apple Pay handoff.`
         );
       }
 
-      const applePayBtn = ctx.page.locator(this.selectors.applePayButton).first();
-      await applePayBtn.waitFor({ state: 'visible', timeout: DEFAULT_TIMEOUT_MS });
+      const capture = await executor.captureHandoff(ctx.page);
+      const fallbackCheckout = calculatePricingBreakdown(
+        restaurant?.menu.slice(0, 1) ?? [],
+        restaurant?.deliveryFeeCents ?? 0,
+        restaurant?.serviceFeeCents ?? 0,
+        null,
+        ctx.currency
+      ).breakdown;
 
       return {
         handoffToken: `ap_${this.descriptor.id}_${ctx.runId}`,
-        checkoutUrl: ctx.page.url() || this.baseUrl,
-        totalCents: liveTotalCents,
+        checkoutUrl: capture.checkoutUrl || this.baseUrl,
+        totalCents: pricing.totalCents || fallbackCheckout.totalCents,
         currency: ctx.currency,
         merchantName: this.descriptor.name,
         expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
-        instructions: `Complete Apple Pay authorization on ${this.descriptor.name} checkout, then confirm payment in OpenDeliver.`
+        instructions: `Scan the QR code with your iPhone or open the checkout URL to complete Apple Pay authorization on ${this.descriptor.name}.`,
+        qrImageDataUri: capture.qrImageDataUri,
+        capturedAt: capture.capturedAt
       };
     } catch (err) {
       this.classifyPlaywrightError(err, 'prepareApplePayHandoff');
@@ -360,11 +335,8 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
 
   async runPostOrderCleanup(ctx: AdapterSessionContext): Promise<void> {
     try {
-      await this.assertNoChallenge(ctx.page);
-      const cancelLink = ctx.page.locator(this.selectors.postOrderCancelLink).first();
-      if (await cancelLink.isVisible().catch(() => false)) {
-        await cancelLink.click({ timeout: DEFAULT_TIMEOUT_MS });
-      }
+      const executor = this.createExecutor(ctx.timeoutMs);
+      await executor.executeCleanup(ctx.page);
     } catch (err) {
       this.classifyPlaywrightError(err, 'runPostOrderCleanup');
     }

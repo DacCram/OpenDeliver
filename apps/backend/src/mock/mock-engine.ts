@@ -407,7 +407,9 @@ export class MockEngine {
       merchantName: run.adapterName,
       expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
       instructions:
-        'MOCK_MODE Apple Pay handoff ready. Open the simulated Apple Pay sheet or confirm payment directly.'
+        'MOCK_MODE Apple Pay handoff ready. Open the simulated Apple Pay sheet or confirm payment directly.',
+      qrImageDataUri: null,
+      capturedAt: new Date().toISOString()
     };
   }
 

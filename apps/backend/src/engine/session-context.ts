@@ -1,11 +1,59 @@
 import type { EnvConfig } from '../config/env.js';
-import { launchChromium, type Browser, type BrowserContext } from './browser-driver.js';
+import {
+  launchChromium,
+  type Browser,
+  type BrowserContext,
+  type BrowserContextOptions,
+  type StorageState
+} from './browser-driver.js';
 
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
+export type ResolvedProxyConfig = NonNullable<BrowserContextOptions['proxy']>;
+
 /**
- * Manages isolated Playwright BrowserContexts per order run.
+ * Resolves a sticky per-run proxy configuration from PROXY_URL_TEMPLATE
+ * (substituting `{sessionId}`) or falls back to PLAYWRIGHT_PROXY_URL.
+ */
+export function resolveProxyConfig(
+  env: Pick<EnvConfig, 'PROXY_URL_TEMPLATE' | 'PLAYWRIGHT_PROXY_URL'>,
+  sessionId: string
+): ResolvedProxyConfig | undefined {
+  const template = env.PROXY_URL_TEMPLATE.trim();
+  const rawUrl = template
+    ? template.replaceAll('{sessionId}', encodeURIComponent(sessionId))
+    : env.PLAYWRIGHT_PROXY_URL.trim();
+
+  if (!rawUrl) {
+    return undefined;
+  }
+
+  try {
+    const parsed = new URL(rawUrl);
+    const username = parsed.username ? decodeURIComponent(parsed.username) : undefined;
+    const password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
+    parsed.username = '';
+    parsed.password = '';
+    const server = parsed.toString().replace(/\/$/, '');
+
+    return {
+      server,
+      ...(username !== undefined ? { username } : {}),
+      ...(password !== undefined ? { password } : {})
+    };
+  } catch {
+    return { server: rawUrl };
+  }
+}
+
+export interface CreateRunContextOptions {
+  proxySessionId?: string;
+  storageState?: StorageState;
+}
+
+/**
+ * Manages isolated Patchright BrowserContexts per order run.
  * Lazily launches Chromium only when the first live run context is requested.
  */
 export class SessionContextService {
@@ -47,19 +95,22 @@ export class SessionContextService {
   }
 
   /**
-   * Creates a fresh, isolated BrowserContext with empty storageState for a run.
+   * Creates an isolated BrowserContext for a run with sticky proxy session and optional storageState.
    */
-  async createRunContext(runId: string): Promise<BrowserContext> {
+  async createRunContext(
+    runId: string,
+    options: CreateRunContextOptions = {}
+  ): Promise<BrowserContext> {
     if (this.contexts.has(runId)) {
       await this.closeRunContext(runId);
     }
 
     const browser = await this.ensureBrowser();
-    const proxyUrl = this.env.PLAYWRIGHT_PROXY_URL.trim();
+    const proxy = resolveProxyConfig(this.env, options.proxySessionId ?? runId);
     const userAgent = this.env.PLAYWRIGHT_USER_AGENT.trim() || DEFAULT_USER_AGENT;
 
     const context = await browser.newContext({
-      storageState: { cookies: [], origins: [] },
+      storageState: options.storageState ?? { cookies: [], origins: [] },
       viewport: {
         width: this.env.PLAYWRIGHT_VIEWPORT_WIDTH,
         height: this.env.PLAYWRIGHT_VIEWPORT_HEIGHT
@@ -67,7 +118,7 @@ export class SessionContextService {
       locale: this.env.PLAYWRIGHT_LOCALE,
       timezoneId: this.env.PLAYWRIGHT_TIMEZONE,
       userAgent,
-      ...(proxyUrl ? { proxy: { server: proxyUrl } } : {})
+      ...(proxy ? { proxy } : {})
     });
 
     this.contexts.set(runId, context);
@@ -76,6 +127,14 @@ export class SessionContextService {
 
   getContext(runId: string): BrowserContext | undefined {
     return this.contexts.get(runId);
+  }
+
+  async exportStorageState(runId: string): Promise<StorageState | null> {
+    const context = this.contexts.get(runId);
+    if (!context) {
+      return null;
+    }
+    return context.storageState();
   }
 
   getActiveContextCount(): number {

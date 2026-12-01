@@ -112,7 +112,7 @@ export const api = {
     }),
   applyVoucher: (runId: string, body: ApplyVoucherRequest) =>
     request<{ run: OrderRunSnapshot }>(`/api/runs/${encodeURIComponent(runId)}/voucher`, {
-      method: 'POST',
+      method: 'PATCH',
       body: JSON.stringify(body)
     }),
   changeRestaurant: (runId: string, body: ChangeRestaurantRequest) =>
@@ -126,6 +126,10 @@ export const api = {
     }),
   requestApplePayHandoff: (runId: string) =>
     request<{ run: OrderRunSnapshot }>(`/api/runs/${encodeURIComponent(runId)}/apple-pay`, {
+      method: 'POST'
+    }),
+  refreshApplePayHandoff: (runId: string) =>
+    request<{ run: OrderRunSnapshot }>(`/api/runs/${encodeURIComponent(runId)}/apple-pay/refresh`, {
       method: 'POST'
     }),
   confirmPaymentCompleted: (runId: string) =>

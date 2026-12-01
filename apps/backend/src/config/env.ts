@@ -26,6 +26,8 @@ const EnvSchema = z.object({
 
   PLAYWRIGHT_HEADLESS: strictBooleanString('true'),
   PLAYWRIGHT_PROXY_URL: z.string().default(''),
+  PROXY_URL_TEMPLATE: z.string().default(''),
+  STORAGE_STATE_DIR: z.string().min(1).default('./data/states'),
   PLAYWRIGHT_VIEWPORT_WIDTH: z.coerce.number().int().positive().default(1280),
   PLAYWRIGHT_VIEWPORT_HEIGHT: z.coerce.number().int().positive().default(800),
   PLAYWRIGHT_LOCALE: z.string().min(1).default('en-GB'),
@@ -36,7 +38,7 @@ const EnvSchema = z.object({
   DELIVERY_ALPHA_BASE_URL: z.string().min(1).default('https://alpha-delivery.example.invalid'),
   DELIVERY_BETA_BASE_URL: z.string().min(1).default('https://beta-eats.example.invalid'),
 
-  INBOX_PROVIDER: z.enum(['mock', 'imap', 'webhook']).default('mock'),
+  INBOX_PROVIDER: z.enum(['mock', 'imap', 'webhook', 'rest-otp']).default('mock'),
   IMAP_HOST: z.string().default(''),
   IMAP_PORT: z.coerce.number().int().positive().default(993),
   IMAP_SECURE: strictBooleanString('true'),
@@ -46,6 +48,14 @@ const EnvSchema = z.object({
   IMAP_OTP_REGEX: z.string().default('\\b(\\d{4,8})\\b'),
   INBOX_WEBHOOK_URL: z.string().default(''),
   INBOX_WEBHOOK_TOKEN: z.string().default(''),
+  OTP_API_BASE_URL: z.string().default(''),
+  OTP_API_KEY: z.string().default(''),
+  OTP_REQUEST_PATH: z.string().min(1).default('/request'),
+  OTP_POLL_PATH: z.string().min(1).default('/poll/{id}'),
+  OTP_RELEASE_PATH: z.string().min(1).default('/release/{id}'),
+  OTP_CODE_REGEX: z.string().default('\\b(\\d{4,8})\\b'),
+  OTP_POLL_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
+  OTP_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(3_000),
 
   SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(5_000)
 });

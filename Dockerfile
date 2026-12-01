@@ -28,7 +28,7 @@ COPY apps/frontend/package.json apps/frontend/
 
 RUN npm ci --omit=dev && npm cache clean --force
 
-RUN npx playwright-core install --with-deps chromium
+RUN npx patchright install --with-deps chromium
 
 COPY --from=builder /app/packages/shared/dist packages/shared/dist
 COPY --from=builder /app/apps/backend/dist apps/backend/dist
@@ -36,12 +36,13 @@ COPY --from=builder /app/apps/frontend/dist apps/frontend/dist
 COPY --from=builder /app/apps/backend/selectors apps/backend/selectors
 COPY --from=builder /app/apps/backend/drizzle apps/backend/drizzle
 
-RUN mkdir -p /data
+RUN mkdir -p /data/states
 
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV HOST=0.0.0.0
 ENV DATABASE_URL=file:/data/opendeliver.db
+ENV STORAGE_STATE_DIR=/data/states
 
 EXPOSE 3000
 

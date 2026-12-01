@@ -126,6 +126,15 @@ export function registerRunRoutes(
   );
 
   app.post<{ Params: { runId: string } }>(
+    '/api/runs/:runId/apple-pay/refresh',
+    { preHandler: requireOwnerAuth },
+    async (request) => {
+      const run = await orchestrator.refreshApplePayHandoff(request.params.runId);
+      return { run };
+    }
+  );
+
+  app.post<{ Params: { runId: string } }>(
     '/api/runs/:runId/complete',
     { preHandler: requireOwnerAuth },
     async (request) => {

@@ -191,7 +191,7 @@ describe('API Smoke Suite (MOCK_MODE=true)', () => {
     expect(recheckRes.json().drifted).toBe(true);
     expect(recheckRes.json().deltaCents).not.toBe(0);
 
-    // 8. Apple Pay handoff
+    // 8. Apple Pay handoff & refresh
     const applePayRes = await ctx.app.inject({
       method: 'POST',
       url: `/api/runs/${run.runId}/apple-pay`,
@@ -201,6 +201,15 @@ describe('API Smoke Suite (MOCK_MODE=true)', () => {
     run = applePayRes.json().run as OrderRunSnapshot;
     expect(run.state).toBe('awaiting_apple_pay');
     expect(run.handoff).not.toBeNull();
+    expect(run.handoff?.capturedAt).toBeTruthy();
+
+    const refreshRes = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/runs/${run.runId}/apple-pay/refresh`,
+      headers: { cookie }
+    });
+    expect(refreshRes.statusCode).toBe(200);
+    expect(refreshRes.json().run.state).toBe('awaiting_apple_pay');
 
     // 9. Confirm order + verify scheduled cleanup job & immediate trigger
     const completeRes = await ctx.app.inject({

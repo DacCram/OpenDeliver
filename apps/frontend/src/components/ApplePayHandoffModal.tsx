@@ -1,6 +1,16 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Check, CheckCircle2, Clock, Copy, ExternalLink, Smartphone, X } from 'lucide-react';
+import {
+  Camera,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  ExternalLink,
+  RefreshCw,
+  Smartphone,
+  X
+} from 'lucide-react';
 import { formatCurrency, type ApplePayHandoffPayload } from '@opendeliver/shared';
 import { formatCountdown } from '../lib/api';
 
@@ -8,20 +18,28 @@ interface ApplePayHandoffModalProps {
   handoff: ApplePayHandoffPayload;
   onClose: () => void;
   onConfirmPayment: () => Promise<void>;
+  onRefreshCapture?: () => Promise<void>;
 }
 
 export function ApplePayHandoffModal({
   handoff,
   onClose,
-  onConfirmPayment
+  onConfirmPayment,
+  onRefreshCapture
 }: ApplePayHandoffModalProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedField, setCopiedField] = useState<'url' | 'token' | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
+    if (handoff.qrImageDataUri) {
+      setQrDataUrl('');
+      return;
+    }
+
     let active = true;
     QRCode.toDataURL(handoff.checkoutUrl, {
       width: 240,
@@ -41,7 +59,7 @@ export function ApplePayHandoffModal({
     return () => {
       active = false;
     };
-  }, [handoff.checkoutUrl]);
+  }, [handoff.checkoutUrl, handoff.qrImageDataUri]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -71,6 +89,21 @@ export function ApplePayHandoffModal({
       setConfirming(false);
     }
   }
+
+  async function handleRefresh() {
+    if (!onRefreshCapture || refreshing) return;
+    setRefreshing(true);
+    setError(null);
+    try {
+      await onRefreshCapture();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to refresh payment capture.');
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  const displayedImage = handoff.qrImageDataUri || qrDataUrl;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
@@ -114,12 +147,24 @@ export function ApplePayHandoffModal({
           </div>
 
           <div className="flex flex-col items-center gap-3">
-            {qrDataUrl ? (
-              <div className="p-3 rounded-2xl bg-slate-50 shadow-lg">
+            {handoff.qrImageDataUri && (
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/10 border border-sky-500/30 px-2.5 py-0.5 text-[11px] font-medium text-sky-300">
+                <Camera className="h-3 w-3" />
+                <span>
+                  Live Browser Capture
+                  {handoff.capturedAt
+                    ? ` • ${new Date(handoff.capturedAt).toLocaleTimeString()}`
+                    : ''}
+                </span>
+              </div>
+            )}
+
+            {displayedImage ? (
+              <div className="p-3 rounded-2xl bg-white shadow-lg ring-1 ring-white/20">
                 <img
-                  src={qrDataUrl}
+                  src={displayedImage}
                   alt="Apple Pay Checkout QR Code"
-                  className="w-48 h-48 block"
+                  className="max-w-[224px] max-h-[224px] w-auto h-auto block rounded-lg object-contain"
                 />
               </div>
             ) : (
@@ -127,6 +172,19 @@ export function ApplePayHandoffModal({
                 Generating QR...
               </div>
             )}
+
+            {onRefreshCapture && (
+              <button
+                type="button"
+                onClick={handleRefresh}
+                disabled={refreshing}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-700 disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                <span>{refreshing ? 'Refreshing capture...' : 'Refresh capture'}</span>
+              </button>
+            )}
+
             <p className="text-xs text-slate-300 text-center max-w-sm leading-relaxed">
               {handoff.instructions}
             </p>

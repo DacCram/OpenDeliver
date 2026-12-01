@@ -1,6 +1,7 @@
 import { ImapFlow } from 'imapflow';
 import type { InboxMessage } from '@opendeliver/shared';
 import type { EnvConfig } from '../config/env.js';
+import { AdapterError } from '../adapters/merchant-adapter.js';
 
 export interface FetchInboxOptions {
   recipient?: string;
@@ -156,6 +157,202 @@ export class WebhookInboxClient implements IInboxClient {
   }
 }
 
+export interface RestOtpChannel {
+  id: string;
+  address: string;
+}
+
+/**
+ * Generic, environment-configured REST OTP inbox/verification client.
+ * Supports channel allocation, polling with backoff, regex extraction, and guaranteed release.
+ */
+export class RestOtpClient implements IInboxClient {
+  readonly providerName = 'rest-otp';
+  private readonly env: EnvConfig;
+  private readonly otpRegex: RegExp;
+  private readonly recentMessages: InboxMessage[] = [];
+
+  constructor(env: EnvConfig) {
+    this.env = env;
+    this.otpRegex = compileOtpRegex(env.OTP_CODE_REGEX);
+  }
+
+  private buildUrl(pathTemplate: string, id?: string): string {
+    const baseUrl = this.env.OTP_API_BASE_URL.trim().replace(/\/+$/, '');
+    if (!baseUrl) {
+      throw new Error('REST OTP provider is selected but OTP_API_BASE_URL is not configured.');
+    }
+    const normalizedPath = pathTemplate.startsWith('/') ? pathTemplate : `/${pathTemplate}`;
+    const resolvedPath = id
+      ? normalizedPath.replaceAll('{id}', encodeURIComponent(id))
+      : normalizedPath;
+    return `${baseUrl}${resolvedPath}`;
+  }
+
+  private buildHeaders(hasBody = false): Record<string, string> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json'
+    };
+    if (hasBody) {
+      headers['Content-Type'] = 'application/json';
+    }
+    const apiKey = this.env.OTP_API_KEY.trim();
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+      headers['X-API-Key'] = apiKey;
+    }
+    return headers;
+  }
+
+  async requestChannel(params: { service?: string; recipient?: string } = {}): Promise<RestOtpChannel> {
+    const url = this.buildUrl(this.env.OTP_REQUEST_PATH);
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: this.buildHeaders(true),
+      body: JSON.stringify(params)
+    });
+
+    if (!response.ok) {
+      throw new Error(`REST OTP request failed with status ${response.status}`);
+    }
+
+    const payload = (await response.json()) as {
+      id?: string | number;
+      requestId?: string | number;
+      address?: string;
+      phone?: string;
+      email?: string;
+      recipient?: string;
+    };
+
+    const id = String(payload.id ?? payload.requestId ?? '');
+    const address = payload.address ?? payload.phone ?? payload.email ?? payload.recipient ?? '';
+    if (!id || !address) {
+      throw new Error('REST OTP request response missing id or address.');
+    }
+
+    return { id, address };
+  }
+
+  async pollForCode(
+    id: string,
+    options: { timeoutMs?: number; intervalMs?: number } = {}
+  ): Promise<{ code: string; rawText: string }> {
+    const timeoutMs = options.timeoutMs ?? this.env.OTP_POLL_TIMEOUT_MS;
+    const baseIntervalMs = options.intervalMs ?? this.env.OTP_POLL_INTERVAL_MS;
+    const deadline = Date.now() + timeoutMs;
+    let attempt = 0;
+
+    while (Date.now() <= deadline) {
+      attempt += 1;
+      const url = this.buildUrl(this.env.OTP_POLL_PATH, id);
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: this.buildHeaders(false)
+      });
+
+      if (response.ok) {
+        const payload = (await response.json()) as {
+          code?: string | null;
+          otp?: string | null;
+          message?: string | null;
+          text?: string | null;
+          body?: string | null;
+          sender?: string | null;
+          recipient?: string | null;
+          status?: string | null;
+        };
+
+        const rawText = [payload.code, payload.otp, payload.message, payload.text, payload.body]
+          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          .join(' ');
+
+        const directCode =
+          typeof payload.code === 'string' && payload.code.trim()
+            ? payload.code.trim()
+            : typeof payload.otp === 'string' && payload.otp.trim()
+              ? payload.otp.trim()
+              : null;
+
+        const extracted = directCode ?? extractOtpCode(rawText, this.otpRegex);
+        if (extracted) {
+          this.recentMessages.unshift({
+            id: `otp_${id}_${Date.now()}`,
+            recipient: payload.recipient ?? id,
+            sender: payload.sender ?? 'rest-otp-provider',
+            subject: `Verification code ${extracted}`,
+            extractedCode: extracted,
+            snippet: rawText.slice(0, 220) || `Code: ${extracted}`,
+            receivedAt: new Date().toISOString()
+          });
+          if (this.recentMessages.length > 50) {
+            this.recentMessages.length = 50;
+          }
+          return { code: extracted, rawText };
+        }
+      } else if (response.status >= 500) {
+        // Transient upstream error; continue bounded retry until deadline
+      } else if (response.status !== 202 && response.status !== 404) {
+        throw new Error(`REST OTP poll failed with status ${response.status}`);
+      }
+
+      const waitMs = Math.min(10_000, Math.round(baseIntervalMs * Math.min(2, 1 + (attempt - 1) * 0.25)));
+      if (Date.now() + waitMs > deadline) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+
+    throw new AdapterError(
+      'OTP_TIMEOUT',
+      `Timed out after ${timeoutMs}ms waiting for verification code on channel "${id}".`
+    );
+  }
+
+  async releaseChannel(id: string): Promise<void> {
+    const url = this.buildUrl(this.env.OTP_RELEASE_PATH, id);
+    await fetch(url, {
+      method: 'POST',
+      headers: this.buildHeaders(false)
+    }).catch(() => undefined);
+  }
+
+  /**
+   * Allocates an OTP channel, invokes the trigger callback, polls for the code,
+   * and guarantees channel release in all success/failure paths.
+   */
+  async acquireAndWaitForOtp(params: {
+    service?: string;
+    recipient?: string;
+    onChannelAllocated?: (address: string) => Promise<void>;
+  }): Promise<{ code: string; address: string }> {
+    const channel = await this.requestChannel({
+      service: params.service,
+      recipient: params.recipient
+    });
+
+    try {
+      if (params.onChannelAllocated) {
+        await params.onChannelAllocated(channel.address);
+      }
+      const result = await this.pollForCode(channel.id);
+      return { code: result.code, address: channel.address };
+    } finally {
+      await this.releaseChannel(channel.id);
+    }
+  }
+
+  async fetchMessages(options: FetchInboxOptions = {}): Promise<InboxMessage[]> {
+    const limit = Math.max(1, options.limit ?? 20);
+    const filtered = options.recipient
+      ? this.recentMessages.filter((msg) =>
+          msg.recipient.toLowerCase().includes(options.recipient!.trim().toLowerCase())
+        )
+      : this.recentMessages;
+    return filtered.slice(0, limit);
+  }
+}
+
 /**
  * Deterministic mock inbox client for local development and MOCK_MODE testing.
  */
@@ -216,6 +413,8 @@ export function createInboxClient(env: EnvConfig): IInboxClient {
       return new ImapInboxClient(env);
     case 'webhook':
       return new WebhookInboxClient(env);
+    case 'rest-otp':
+      return new RestOtpClient(env);
     case 'mock':
     default:
       return new MockInboxClient();

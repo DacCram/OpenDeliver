@@ -60,10 +60,12 @@ In production (`NODE_ENV=production`), `apps/backend` serves the compiled `apps/
 
 ## 6. Clean Provider & Driver Abstractions
 
-- **Driver Isolation**: `playwright-core` is imported **only** inside `apps/backend/src/engine/browser-driver.ts`. Swapping to a patched or alternative Playwright-compatible driver requires changing a single import line in that file.
-- **`SessionContextService`**: Lazily launches Chromium and provisions a fresh, isolated `BrowserContext` per run with clean `storageState` and configurable per-run proxy URL, viewport, locale, timezone, and user-agent. Tracks active contexts by `runId` and guarantees teardown on cancellation, completion, or `SIGTERM`/`SIGINT`.
-- **`IInboxClient`**: Pluggable verification message/OTP extractor with `ImapInboxClient` (via `imapflow` + configurable regex), `WebhookInboxClient` (configurable REST endpoint + bearer token), and `MockInboxClient`.
-- **`IMerchantAdapter` & External JSON Selectors**: Site-specific URLs (from env) and DOM selectors (from `apps/backend/selectors/*.selectors.json`, validated with Zod) are strictly isolated per adapter.
+- **Driver Isolation**: `patchright` is imported **only** inside `apps/backend/src/engine/browser-driver.ts`. Swapping to an alternative Playwright-compatible driver requires changing a single import line in that file.
+- **`SessionContextService` & Sticky Proxy Sessions**: Lazily launches Chromium and provisions a fresh, isolated `BrowserContext` per run with configurable `PROXY_URL_TEMPLATE` (`{sessionId}` substituted with the run ID for sticky per-run exit IPs), viewport, locale, timezone, and user-agent. Tracks active contexts by `runId` and guarantees teardown on cancellation, completion, or `SIGTERM`/`SIGINT`.
+- **Encrypted `storageState` Persistence**: `EncryptedStorageStateStore` encrypts each live run's authenticated `storageState` at rest (`AES-256-GCM` keyed via `scrypt` from `SESSION_SECRET`) inside `STORAGE_STATE_DIR`. Scheduled `post_order_cleanup` jobs reload the saved `storageState` and sticky proxy session later and delete the state file upon completion or cancellation.
+- **`IInboxClient`**: Pluggable verification message/OTP extractor with `ImapInboxClient` (`imapflow` + configurable regex), `WebhookInboxClient`, `RestOtpClient` (fully `.env`-driven request/poll/release OTP client with bounded backoff and guaranteed release), and `MockInboxClient`.
+- **`IMerchantAdapter`, `JsonStepExecutor` & External JSON Selectors**: Site-specific URLs (from env) and DOM selectors (from `apps/backend/selectors/*.selectors.json`, validated with Zod) are strictly isolated per adapter and executed via `JsonStepExecutor`.
+- **Live Apple Pay Capture**: `capturePaymentHandoff` waits for the payment modal/QR canvas selector, captures a cropped PNG encoded as a base64 data URI, and streams it to the frontend (`ApplePayHandoffModal`) with on-demand refresh (`POST /api/runs/:runId/apple-pay/refresh`).
 
 ## 7. Decoupled `VoucherService` & Personal Voucher Vault
 

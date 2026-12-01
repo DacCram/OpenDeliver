@@ -1,13 +1,45 @@
 {
+  "urls": {
+    "homePath": "/",
+    "checkoutPath": "/checkout",
+    "cleanupPath": "/account/pass"
+  },
+  "onboarding": {
+    "triggerButton": "[data-testid='sign-in-button']",
+    "identifierInput": "[data-testid='auth-identifier-input'], input[type='email']",
+    "submitButton": "[data-testid='auth-submit-button']",
+    "otpInput": "[data-testid='otp-code-input'], input[autocomplete='one-time-code']",
+    "otpSubmitButton": "[data-testid='otp-verify-button']",
+    "loggedInIndicator": "[data-testid='account-menu-trigger']"
+  },
   "addressInput": "[data-testid='address-input'], input[name='delivery-address']",
+  "addressSuggestionItem": "[data-testid='address-suggestion-item']",
+  "addressConfirmButton": "[data-testid='address-confirm-button']",
+  "merchantSearchInput": "[data-testid='merchant-search-input'], input[type='search']",
   "restaurantCard": "[data-testid='restaurant-card']",
+  "restaurantNameWithinCard": "[data-testid='restaurant-name']",
+  "menuItemCard": "[data-testid='menu-item-card']",
+  "menuItemAddButton": "[data-testid='menu-item-add-button']",
+  "modifierOption": "[data-testid='modifier-option']",
+  "modifierConfirmButton": "[data-testid='modifier-confirm-button']",
   "basketItem": "[data-testid='basket-item']",
+  "basketItemRemoveButton": "[data-testid='basket-item-remove']",
+  "basketCheckoutButton": "[data-testid='proceed-to-checkout']",
   "cutleryToggle": "[data-testid='cutlery-toggle'], input[name='cutlery']",
   "voucherInput": "[data-testid='voucher-input'], input[name='voucherCode']",
   "voucherApplyBtn": "[data-testid='voucher-apply-btn'], button[type='submit'][data-action='apply-voucher']",
+  "voucherRemoveBtn": "[data-testid='voucher-remove-btn']",
   "voucherErrorBanner": "[data-testid='voucher-error-banner'], [role='alert'].voucher-error",
+  "subtotalPrice": "[data-testid='checkout-subtotal-price']",
+  "deliveryFeePrice": "[data-testid='checkout-delivery-fee']",
+  "serviceFeePrice": "[data-testid='checkout-service-fee']",
+  "voucherDiscountPrice": "[data-testid='checkout-voucher-discount']",
   "totalPrice": "[data-testid='checkout-total-price']",
   "applePayButton": "[data-testid='apple-pay-button'], button[data-payment='apple-pay']",
+  "paymentModal": "[data-testid='apple-pay-modal'], [role='dialog'][aria-label*='Apple Pay' i]",
+  "paymentQrCanvas": "[data-testid='apple-pay-qr-canvas'], [data-testid='apple-pay-modal'] canvas",
+  "paymentHandoffLink": "[data-testid='apple-pay-handoff-link']",
   "challengeInterstitial": "[data-testid='challenge-interstitial'], iframe[title*='challenge' i]",
-  "postOrderCancelLink": "[data-testid='post-order-cancel-link'], a[data-action='cancel-pass']"
+  "postOrderCancelLink": "[data-testid='post-order-cancel-link'], a[data-action='cancel-pass']",
+  "postOrderConfirmCancelButton": "[data-testid='confirm-cancel-pass-btn']"
 }

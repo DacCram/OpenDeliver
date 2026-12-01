@@ -22,6 +22,7 @@ export const RunErrorCodeSchema = z.enum([
   'INVALID_VOUCHER',
   'TOTAL_CHANGED',
   'ADAPTER_SELECTOR_MISMATCH',
+  'OTP_TIMEOUT',
   'AUTH_EXPIRED',
   'INTERNAL_ERROR'
 ]);
@@ -54,7 +55,9 @@ export const ApplePayHandoffPayloadSchema = z.object({
   currency: z.string().min(3).max(3),
   merchantName: z.string().min(1),
   expiresAt: z.string().datetime(),
-  instructions: z.string().min(1)
+  instructions: z.string().min(1),
+  qrImageDataUri: z.string().nullable().default(null),
+  capturedAt: z.string().datetime().nullable().default(null)
 });
 export type ApplePayHandoffPayload = z.infer<typeof ApplePayHandoffPayloadSchema>;
 
@@ -78,6 +81,8 @@ export const OrderRunSnapshotSchema = z.object({
   cleanupJobId: z.string().nullable(),
   cleanupScheduledFor: z.string().datetime().nullable(),
   handoff: ApplePayHandoffPayloadSchema.nullable(),
+  proxySessionId: z.string().nullable().default(null),
+  storageStateRef: z.string().nullable().default(null),
   errorCode: RunErrorCodeSchema.nullable(),
   errorMessage: z.string().nullable(),
   stepTimings: z.array(StepTimingSchema).default([]),

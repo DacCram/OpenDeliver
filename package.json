@@ -9,14 +9,16 @@
     "apps/frontend"
   ],
   "scripts": {
-    "dev": "npm run dev --workspaces --if-present",
-    "dev:backend": "npm run dev -w @opendeliver/backend",
-    "dev:frontend": "npm run dev -w @opendeliver/frontend",
-    "build": "npm run build -w @opendeliver/shared && npm run build -w @opendeliver/frontend && npm run build -w @opendeliver/backend",
+    "dev": "npm run build:shared && npm run dev --workspaces --if-present",
+    "dev:backend": "npm run build:shared && npm run dev -w @opendeliver/backend",
+    "dev:frontend": "npm run build:shared && npm run dev -w @opendeliver/frontend",
+    "build:shared": "npm run build -w @opendeliver/shared",
+    "build": "npm run build:shared && npm run build -w @opendeliver/frontend && npm run build -w @opendeliver/backend",
     "start": "npm run start -w @opendeliver/backend",
-    "typecheck": "npm run typecheck -w @opendeliver/shared && npm run typecheck -w @opendeliver/backend && npm run typecheck -w @opendeliver/frontend",
-    "lint": "eslint packages/shared/src apps/backend/src apps/frontend/src",
-    "test": "npm run test -w @opendeliver/shared && npm run test -w @opendeliver/backend"
+    "typecheck": "npm run build:shared && npm run typecheck -w @opendeliver/shared && npm run typecheck -w @opendeliver/backend && npm run typecheck -w @opendeliver/frontend",
+    "lint": "npm run build:shared && eslint packages/shared/src apps/backend/src apps/frontend/src",
+    "test": "npm run build:shared && npm run test -w @opendeliver/shared && npm run test -w @opendeliver/backend",
+    "codegen": "npx patchright codegen"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

@@ -24,7 +24,7 @@ export class DeliveryBetaAdapter extends BasePlaywrightAdapter {
 
   constructor(env: EnvConfig) {
     super();
-    this.baseUrl = env.DELIVERY_BETA_BASE_URL ?? 'https://delivery-beta.example.local';
+    this.baseUrl = env.DELIVERY_BETA_BASE_URL ?? 'https://beta-eats.example.invalid';
     this.selectors = loadSelectorMap('delivery-beta');
   }
 
