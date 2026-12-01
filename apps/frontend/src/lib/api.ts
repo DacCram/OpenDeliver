@@ -176,6 +176,8 @@ export const api = {
     request<{ result: DiagnosticCheckResult }>('/api/diagnostics/browser', { method: 'POST' }),
   runImapDiagnostic: () =>
     request<{ result: DiagnosticCheckResult }>('/api/diagnostics/imap', { method: 'POST' }),
+  runEmailAliasDiagnostic: () =>
+    request<{ result: DiagnosticCheckResult }>('/api/diagnostics/email-alias', { method: 'POST' }),
   runOtpDiagnostic: () =>
     request<{ result: DiagnosticCheckResult }>('/api/diagnostics/otp', { method: 'POST' }),
 

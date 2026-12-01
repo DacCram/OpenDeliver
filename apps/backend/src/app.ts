@@ -16,6 +16,7 @@ import { JobScheduler } from './scheduler/job-scheduler.js';
 import { SessionContextService } from './engine/session-context.js';
 import { EncryptedStorageStateStore } from './engine/storage-state-store.js';
 import { WorkflowOrchestrator } from './engine/workflow-orchestrator.js';
+import { createEmailAliasProvider } from './providers/email-alias.js';
 import { createInboxClient } from './providers/inbox-client.js';
 import { DiagnosticsService } from './services/diagnostics-service.js';
 import { VoucherService } from './services/voucher-service.js';
@@ -96,7 +97,8 @@ export async function buildApp(options?: { env?: EnvConfig }): Promise<AppContex
     }
   }
 
-  const diagnostics = new DiagnosticsService(env, db, sessionContextService);
+  const emailAliasProvider = createEmailAliasProvider(env);
+  const diagnostics = new DiagnosticsService(env, db, sessionContextService, emailAliasProvider);
   const inboxClient = createInboxClient(env);
   const orchestrator = new WorkflowOrchestrator({
     env,
@@ -106,6 +108,7 @@ export async function buildApp(options?: { env?: EnvConfig }): Promise<AppContex
     sessionContext: sessionContextService,
     storageStateStore,
     inboxClient,
+    emailAliasProvider,
     eventBroker,
     scheduler
   });

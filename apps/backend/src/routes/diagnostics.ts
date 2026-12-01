@@ -22,6 +22,10 @@ export function registerDiagnosticsRoutes(
     return { result: await diagnostics.testImap() };
   });
 
+  app.post('/api/diagnostics/email-alias', { preHandler: requireOwnerAuth }, async () => {
+    return { result: await diagnostics.testEmailAlias() };
+  });
+
   app.post('/api/diagnostics/otp', { preHandler: requireOwnerAuth }, async () => {
     return { result: await diagnostics.testOtp() };
   });

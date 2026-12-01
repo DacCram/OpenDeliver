@@ -29,6 +29,11 @@ const EnvSchema = z.object({
   PLAYWRIGHT_HEADLESS: strictBooleanString('true'),
   PLAYWRIGHT_PROXY_URL: z.string().default(''),
   PROXY_URL_TEMPLATE: z.string().default(''),
+  PROXY_SAVE_BANDWIDTH: z
+    .enum(['true', 'false', ''])
+    .optional()
+    .transform((value) => (value === undefined || value === '' ? undefined : value === 'true')),
+  PROXY_BLOCKED_RESOURCE_TYPES: z.string().default('media,font'),
   STORAGE_STATE_DIR: z.string().default(''),
   PLAYWRIGHT_VIEWPORT_WIDTH: z.coerce.number().int().positive().default(1280),
   PLAYWRIGHT_VIEWPORT_HEIGHT: z.coerce.number().int().positive().default(800),
@@ -51,11 +56,23 @@ const EnvSchema = z.object({
   IMAP_OTP_REGEX: z.string().default('\\b(\\d{4,8})\\b'),
   INBOX_WEBHOOK_URL: z.string().default(''),
   INBOX_WEBHOOK_TOKEN: z.string().default(''),
+  EMAIL_ALIAS_PROVIDER: z.enum(['duckduckgo', 'static', 'mock']).default('duckduckgo'),
+  DDG_EMAIL_TOKEN: z.string().default(''),
+  EMAIL_CATCHALL_DOMAIN: z.string().default(''),
+  EMAIL_ALIAS_PREFIX: z.string().min(1).default('opendeliver'),
   OTP_API_BASE_URL: z.string().default(''),
   OTP_API_KEY: z.string().default(''),
+  OTP_HTTP_METHOD: z.enum(['GET', 'POST']).default('POST'),
+  OTP_REQUEST_METHOD: z.enum(['GET', 'POST']).default('POST'),
+  OTP_POLL_METHOD: z.enum(['GET', 'POST']).default('GET'),
+  OTP_RELEASE_METHOD: z.enum(['GET', 'POST']).default('POST'),
+  OTP_AUTH_HEADER: z.string().default('Authorization: Bearer {apiKey}'),
   OTP_REQUEST_PATH: z.string().min(1).default('/request'),
   OTP_POLL_PATH: z.string().min(1).default('/poll/{id}'),
   OTP_RELEASE_PATH: z.string().min(1).default('/release/{id}'),
+  OTP_ID_JSON_PATH: z.string().min(1).default('id'),
+  OTP_PHONE_JSON_PATH: z.string().min(1).default('address'),
+  OTP_CODE_JSON_PATH: z.string().min(1).default('code'),
   OTP_CODE_REGEX: z.string().default('\\b(\\d{4,8})\\b'),
   OTP_POLL_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
   OTP_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(3_000),
@@ -63,7 +80,11 @@ const EnvSchema = z.object({
   SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(5_000)
 });
 
-export type EnvConfig = z.infer<typeof EnvSchema>;
+type ParsedEnvConfig = z.infer<typeof EnvSchema>;
+
+export type EnvConfig = Omit<ParsedEnvConfig, 'PROXY_SAVE_BANDWIDTH'> & {
+  PROXY_SAVE_BANDWIDTH: boolean;
+};
 
 /**
  * Resolves unified persistent paths from DATA_DIR when DATABASE_URL or STORAGE_STATE_DIR
@@ -90,8 +111,10 @@ export function resolveStoragePaths(
 export function parseEnv(source: NodeJS.ProcessEnv = process.env): EnvConfig {
   const parsed = EnvSchema.parse(source);
   const resolved = resolveStoragePaths(parsed);
+  const proxyConfigured = Boolean(parsed.PROXY_URL_TEMPLATE.trim() || parsed.PLAYWRIGHT_PROXY_URL.trim());
   return {
     ...parsed,
+    PROXY_SAVE_BANDWIDTH: parsed.PROXY_SAVE_BANDWIDTH ?? proxyConfigured,
     DATA_DIR: resolved.dataDir,
     DATABASE_URL: resolved.databaseUrl,
     STORAGE_STATE_DIR: resolved.storageStateDir

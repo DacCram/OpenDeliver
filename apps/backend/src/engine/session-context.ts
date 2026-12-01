@@ -4,6 +4,7 @@ import {
   type Browser,
   type BrowserContext,
   type BrowserContextOptions,
+  type Route,
   type StorageState
 } from './browser-driver.js';
 
@@ -52,6 +53,112 @@ export interface CreateRunContextOptions {
   storageState?: StorageState;
 }
 
+export interface BandwidthSaverStats {
+  blockedRequests: number;
+  estimatedBytesSaved: number;
+  blockedByResourceType: Record<string, number>;
+}
+
+export interface BandwidthSaverStatus {
+  enabled: boolean;
+  blockedResourceTypes: string[];
+  blockedRequests: number;
+  estimatedBytesSaved: number;
+}
+
+const TRACKER_HOST_SUFFIXES = [
+  'google-analytics.com',
+  'googletagmanager.com',
+  'doubleclick.net',
+  'facebook.net',
+  'connect.facebook.net',
+  'hotjar.com',
+  'segment.io',
+  'mixpanel.com',
+  'amplitude.com',
+  'fullstory.com',
+  'clarity.ms',
+  'bat.bing.com',
+  'ads-twitter.com',
+  'analytics.twitter.com',
+  'snap.licdn.com',
+  'pinterest.com',
+  'analytics.tiktok.com'
+];
+
+const BANDWIDTH_ALLOWLIST_TERMS = [
+  'payment',
+  'checkout',
+  'qr',
+  'captcha',
+  'challenge',
+  'verification',
+  'verify',
+  'interstitial',
+  'handoff'
+];
+
+const ESTIMATED_BYTES_BY_RESOURCE_TYPE: Record<string, number> = {
+  media: 250_000,
+  font: 30_000,
+  image: 80_000,
+  stylesheet: 20_000,
+  script: 40_000,
+  other: 10_000
+};
+
+export function parseBlockedResourceTypes(value: string | undefined): Set<string> {
+  return new Set(
+    (value ?? 'media,font')
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+function hostnameFromUrl(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function isTrackerUrl(url: string): boolean {
+  const hostname = hostnameFromUrl(url);
+  return TRACKER_HOST_SUFFIXES.some(
+    (suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`)
+  );
+}
+
+export function isBandwidthAllowlistedUrl(url: string): boolean {
+  const lower = url.toLowerCase();
+  return BANDWIDTH_ALLOWLIST_TERMS.some((term) => lower.includes(term));
+}
+
+export function shouldBlockBandwidthRequest(
+  request: { url: string; resourceType: string },
+  blockedResourceTypes: Set<string>
+): boolean {
+  if (isBandwidthAllowlistedUrl(request.url)) {
+    return false;
+  }
+
+  const resourceType = request.resourceType.toLowerCase();
+  if (blockedResourceTypes.has(resourceType)) {
+    return true;
+  }
+
+  return isTrackerUrl(request.url);
+}
+
+function estimateSavedBytes(resourceType: string, url: string): number {
+  if (isTrackerUrl(url)) {
+    return 5_000;
+  }
+  return ESTIMATED_BYTES_BY_RESOURCE_TYPE[resourceType.toLowerCase()] ?? 10_000;
+}
+
 /**
  * Manages isolated Patchright BrowserContexts per order run.
  * Lazily launches Chromium only when the first live run context is requested.
@@ -59,6 +166,7 @@ export interface CreateRunContextOptions {
 export class SessionContextService {
   private readonly env: EnvConfig;
   private readonly contexts = new Map<string, BrowserContext>();
+  private readonly bandwidthStats = new Map<string, BandwidthSaverStats>();
   private browser: Browser | null = null;
   private launchPromise: Promise<Browser> | null = null;
 
@@ -94,6 +202,62 @@ export class SessionContextService {
     return this.launchPromise;
   }
 
+  getBandwidthSaverStatus(runId?: string): BandwidthSaverStatus {
+    const blockedResourceTypes = Array.from(
+      parseBlockedResourceTypes(this.env.PROXY_BLOCKED_RESOURCE_TYPES)
+    );
+    const stats = runId
+      ? (this.bandwidthStats.get(runId) ?? {
+          blockedRequests: 0,
+          estimatedBytesSaved: 0,
+          blockedByResourceType: {}
+        })
+      : Array.from(this.bandwidthStats.values()).reduce<BandwidthSaverStats>(
+          (total, entry) => ({
+            blockedRequests: total.blockedRequests + entry.blockedRequests,
+            estimatedBytesSaved: total.estimatedBytesSaved + entry.estimatedBytesSaved,
+            blockedByResourceType: total.blockedByResourceType
+          }),
+          { blockedRequests: 0, estimatedBytesSaved: 0, blockedByResourceType: {} }
+        );
+
+    return {
+      enabled: this.env.PROXY_SAVE_BANDWIDTH,
+      blockedResourceTypes,
+      blockedRequests: stats.blockedRequests,
+      estimatedBytesSaved: stats.estimatedBytesSaved
+    };
+  }
+
+  private async registerBandwidthSaver(runId: string, context: BrowserContext): Promise<void> {
+    const blockedResourceTypes = parseBlockedResourceTypes(this.env.PROXY_BLOCKED_RESOURCE_TYPES);
+    this.bandwidthStats.set(runId, {
+      blockedRequests: 0,
+      estimatedBytesSaved: 0,
+      blockedByResourceType: {}
+    });
+
+    await context.route('**/*', async (route: Route) => {
+      const request = route.request();
+      const url = request.url();
+      const resourceType = request.resourceType();
+
+      if (!shouldBlockBandwidthRequest({ url, resourceType }, blockedResourceTypes)) {
+        await route.continue().catch(() => undefined);
+        return;
+      }
+
+      const stats = this.bandwidthStats.get(runId);
+      if (stats) {
+        stats.blockedRequests += 1;
+        stats.estimatedBytesSaved += estimateSavedBytes(resourceType, url);
+        stats.blockedByResourceType[resourceType] =
+          (stats.blockedByResourceType[resourceType] ?? 0) + 1;
+      }
+      await route.abort().catch(() => undefined);
+    });
+  }
+
   /**
    * Creates an isolated BrowserContext for a run with sticky proxy session and optional storageState.
    */
@@ -120,6 +284,10 @@ export class SessionContextService {
       userAgent,
       ...(proxy ? { proxy } : {})
     });
+
+    if (proxy && this.env.PROXY_SAVE_BANDWIDTH) {
+      await this.registerBandwidthSaver(runId, context);
+    }
 
     this.contexts.set(runId, context);
     return context;

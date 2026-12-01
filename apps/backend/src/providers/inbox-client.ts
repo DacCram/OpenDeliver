@@ -5,6 +5,7 @@ import { AdapterError } from '../adapters/merchant-adapter.js';
 
 export interface FetchInboxOptions {
   recipient?: string;
+  recipientAlias?: string;
   limit?: number;
 }
 
@@ -26,6 +27,111 @@ function extractOtpCode(text: string, regex: RegExp): string | null {
     return null;
   }
   return match[1] ?? match[0] ?? null;
+}
+
+export function extractEmailAddresses(value: string): string[] {
+  const matches = value.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
+  return Array.from(new Set(matches.map((address) => address.trim().toLowerCase())));
+}
+
+export function parseRecipientHeaders(rawText: string): string[] {
+  const headerBlock = rawText.split(/\r?\n\r?\n/, 1)[0] ?? '';
+  const unfolded = headerBlock.replace(/\r?\n[ \t]+/g, ' ');
+  const recipients: string[] = [];
+
+  for (const line of unfolded.split(/\r?\n/)) {
+    const separatorIndex = line.indexOf(':');
+    if (separatorIndex <= 0) {
+      continue;
+    }
+    const name = line.slice(0, separatorIndex).trim().toLowerCase();
+    if (name !== 'to' && name !== 'delivered-to') {
+      continue;
+    }
+    recipients.push(...extractEmailAddresses(line.slice(separatorIndex + 1)));
+  }
+
+  return Array.from(new Set(recipients));
+}
+
+export function messageMatchesRecipientAlias(
+  candidates: Iterable<string>,
+  recipientAlias: string | undefined
+): boolean {
+  const alias = recipientAlias?.trim().toLowerCase();
+  if (!alias) {
+    return true;
+  }
+  for (const candidate of candidates) {
+    if (candidate.trim().toLowerCase() === alias) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getJsonPathValue(payload: unknown, path: string | undefined): unknown {
+  const trimmed = path?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+
+  let current: unknown = payload;
+  for (const segment of trimmed.split('.')) {
+    if (segment.length === 0 || current === null || current === undefined) {
+      return undefined;
+    }
+    if (Array.isArray(current)) {
+      const index = Number(segment);
+      if (!Number.isInteger(index) || index < 0 || index >= current.length) {
+        return undefined;
+      }
+      current = current[index];
+      continue;
+    }
+    if (typeof current === 'object') {
+      current = (current as Record<string, unknown>)[segment];
+      continue;
+    }
+    return undefined;
+  }
+
+  return current;
+}
+
+function stringifyJsonPathValue(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  return null;
+}
+
+export function formatOtpAuthHeader(
+  template: string | undefined,
+  apiKey: string | undefined
+): Record<string, string> {
+  const key = apiKey?.trim();
+  const rawTemplate = template?.trim();
+  if (!key || !rawTemplate) {
+    return {};
+  }
+
+  const rendered = rawTemplate.replaceAll('{apiKey}', key);
+  const separatorIndex = rendered.indexOf(':');
+  if (separatorIndex <= 0) {
+    return { Authorization: rendered };
+  }
+
+  const headerName = rendered.slice(0, separatorIndex).trim();
+  const headerValue = rendered.slice(separatorIndex + 1).trim();
+  if (!headerName || !headerValue) {
+    return {};
+  }
+  return { [headerName]: headerValue };
 }
 
 /**
@@ -76,15 +182,25 @@ export class ImapInboxClient implements IInboxClient {
           envelope: true,
           source: true
         })) {
-          const toAddress = msg.envelope?.to?.[0]?.address ?? user;
-          if (
-            options.recipient &&
-            !toAddress.toLowerCase().includes(options.recipient.trim().toLowerCase())
-          ) {
+          const rawText = msg.source ? msg.source.toString('utf8') : '';
+          const envelopeRecipients = (msg.envelope?.to ?? [])
+            .map((entry) => entry.address?.trim().toLowerCase())
+            .filter((address): address is string => Boolean(address));
+          const recipientCandidates = Array.from(
+            new Set([...envelopeRecipients, ...parseRecipientHeaders(rawText)])
+          );
+          const recipientAlias = options.recipientAlias?.trim().toLowerCase();
+          if (recipientAlias && !messageMatchesRecipientAlias(recipientCandidates, recipientAlias)) {
             continue;
           }
+          if (!recipientAlias && options.recipient) {
+            const needle = options.recipient.trim().toLowerCase();
+            if (!recipientCandidates.some((candidate) => candidate.includes(needle))) {
+              continue;
+            }
+          }
 
-          const rawText = msg.source ? msg.source.toString('utf8') : '';
+          const toAddress = recipientAlias ?? recipientCandidates[0] ?? user;
           const normalizedSnippet = rawText.replace(/\s+/g, ' ').trim().slice(0, 220);
           const subject = msg.envelope?.subject ?? '(No Subject)';
           const sender = msg.envelope?.from?.[0]?.address ?? 'unknown@sender.invalid';
@@ -110,6 +226,41 @@ export class ImapInboxClient implements IInboxClient {
 
     return messages.reverse();
   }
+
+  async waitForCode(
+    options: {
+      recipientAlias?: string;
+      timeoutMs?: number;
+      intervalMs?: number;
+      limit?: number;
+    } = {}
+  ): Promise<{ code: string; message: InboxMessage }> {
+    const timeoutMs = options.timeoutMs ?? 60_000;
+    const intervalMs = options.intervalMs ?? 3_000;
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() <= deadline) {
+      const messages = await this.fetchMessages({
+        recipientAlias: options.recipientAlias,
+        limit: options.limit ?? 20
+      });
+      const match = messages.find((message) => message.extractedCode);
+      if (match?.extractedCode) {
+        return { code: match.extractedCode, message: match };
+      }
+      if (Date.now() + intervalMs > deadline) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+
+    throw new AdapterError(
+      'OTP_TIMEOUT',
+      options.recipientAlias
+        ? `Timed out after ${timeoutMs}ms waiting for a verification code for ${options.recipientAlias}.`
+        : `Timed out after ${timeoutMs}ms waiting for a verification code.`
+    );
+  }
 }
 
 /**
@@ -130,8 +281,12 @@ export class WebhookInboxClient implements IInboxClient {
     }
 
     const url = new URL(baseUrl);
-    if (options.recipient) {
-      url.searchParams.set('recipient', options.recipient);
+    const recipient = options.recipientAlias ?? options.recipient;
+    if (recipient) {
+      url.searchParams.set('recipient', recipient);
+    }
+    if (options.recipientAlias) {
+      url.searchParams.set('recipientAlias', options.recipientAlias);
     }
     if (options.limit !== undefined) {
       url.searchParams.set('limit', String(options.limit));
@@ -196,37 +351,53 @@ export class RestOtpClient implements IInboxClient {
     if (hasBody) {
       headers['Content-Type'] = 'application/json';
     }
-    const apiKey = this.env.OTP_API_KEY.trim();
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
-      headers['X-API-Key'] = apiKey;
-    }
-    return headers;
+    return {
+      ...headers,
+      ...formatOtpAuthHeader(this.env.OTP_AUTH_HEADER, this.env.OTP_API_KEY)
+    };
+  }
+
+  private resolveMethod(
+    specific: 'GET' | 'POST' | undefined,
+    fallback: 'GET' | 'POST'
+  ): 'GET' | 'POST' {
+    return specific ?? this.env.OTP_HTTP_METHOD ?? fallback;
   }
 
   async requestChannel(params: { service?: string; recipient?: string } = {}): Promise<RestOtpChannel> {
-    const url = this.buildUrl(this.env.OTP_REQUEST_PATH);
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: this.buildHeaders(true),
-      body: JSON.stringify(params)
+    const method = this.resolveMethod(this.env.OTP_REQUEST_METHOD, 'POST');
+    const url = new URL(this.buildUrl(this.env.OTP_REQUEST_PATH));
+    if (method === 'GET') {
+      if (params.service) {
+        url.searchParams.set('service', params.service);
+      }
+      if (params.recipient) {
+        url.searchParams.set('recipient', params.recipient);
+      }
+    }
+
+    const response = await fetch(url.toString(), {
+      method,
+      headers: this.buildHeaders(method === 'POST'),
+      ...(method === 'POST' ? { body: JSON.stringify(params) } : {})
     });
 
     if (!response.ok) {
       throw new Error(`REST OTP request failed with status ${response.status}`);
     }
 
-    const payload = (await response.json()) as {
-      id?: string | number;
-      requestId?: string | number;
-      address?: string;
-      phone?: string;
-      email?: string;
-      recipient?: string;
-    };
+    const payload = (await response.json()) as Record<string, unknown>;
 
-    const id = String(payload.id ?? payload.requestId ?? '');
-    const address = payload.address ?? payload.phone ?? payload.email ?? payload.recipient ?? '';
+    const id =
+      stringifyJsonPathValue(getJsonPathValue(payload, this.env.OTP_ID_JSON_PATH)) ??
+      stringifyJsonPathValue(getJsonPathValue(payload, 'requestId')) ??
+      '';
+    const address =
+      stringifyJsonPathValue(getJsonPathValue(payload, this.env.OTP_PHONE_JSON_PATH)) ??
+      stringifyJsonPathValue(getJsonPathValue(payload, 'phone')) ??
+      stringifyJsonPathValue(getJsonPathValue(payload, 'email')) ??
+      stringifyJsonPathValue(getJsonPathValue(payload, 'recipient')) ??
+      '';
     if (!id || !address) {
       throw new Error('REST OTP request response missing id or address.');
     }
@@ -245,41 +416,39 @@ export class RestOtpClient implements IInboxClient {
 
     while (Date.now() <= deadline) {
       attempt += 1;
+      const method = this.resolveMethod(this.env.OTP_POLL_METHOD, 'GET');
       const url = this.buildUrl(this.env.OTP_POLL_PATH, id);
       const response = await fetch(url, {
-        method: 'GET',
-        headers: this.buildHeaders(false)
+        method,
+        headers: this.buildHeaders(method === 'POST'),
+        ...(method === 'POST' ? { body: JSON.stringify({ id }) } : {})
       });
 
       if (response.ok) {
-        const payload = (await response.json()) as {
-          code?: string | null;
-          otp?: string | null;
-          message?: string | null;
-          text?: string | null;
-          body?: string | null;
-          sender?: string | null;
-          recipient?: string | null;
-          status?: string | null;
-        };
-
-        const rawText = [payload.code, payload.otp, payload.message, payload.text, payload.body]
-          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        const payload = (await response.json()) as Record<string, unknown>;
+        const codePathValue = stringifyJsonPathValue(
+          getJsonPathValue(payload, this.env.OTP_CODE_JSON_PATH)
+        );
+        const legacyText = ['code', 'otp', 'message', 'text', 'body']
+          .map((path) => stringifyJsonPathValue(getJsonPathValue(payload, path)))
+          .filter((v): v is string => Boolean(v))
+          .join(' ');
+        const rawText = [codePathValue, legacyText, JSON.stringify(payload)]
+          .filter((v): v is string => Boolean(v && v.trim().length > 0))
           .join(' ');
 
-        const directCode =
-          typeof payload.code === 'string' && payload.code.trim()
-            ? payload.code.trim()
-            : typeof payload.otp === 'string' && payload.otp.trim()
-              ? payload.otp.trim()
-              : null;
-
-        const extracted = directCode ?? extractOtpCode(rawText, this.otpRegex);
+        const extracted =
+          (codePathValue ? (extractOtpCode(codePathValue, this.otpRegex) ?? codePathValue) : null) ??
+          extractOtpCode(rawText, this.otpRegex);
         if (extracted) {
+          const recipient =
+            stringifyJsonPathValue(getJsonPathValue(payload, 'recipient')) ?? id;
+          const sender =
+            stringifyJsonPathValue(getJsonPathValue(payload, 'sender')) ?? 'rest-otp-provider';
           this.recentMessages.unshift({
             id: `otp_${id}_${Date.now()}`,
-            recipient: payload.recipient ?? id,
-            sender: payload.sender ?? 'rest-otp-provider',
+            recipient,
+            sender,
             subject: `Verification code ${extracted}`,
             extractedCode: extracted,
             snippet: rawText.slice(0, 220) || `Code: ${extracted}`,
@@ -310,10 +479,12 @@ export class RestOtpClient implements IInboxClient {
   }
 
   async releaseChannel(id: string): Promise<void> {
+    const method = this.resolveMethod(this.env.OTP_RELEASE_METHOD, 'POST');
     const url = this.buildUrl(this.env.OTP_RELEASE_PATH, id);
     await fetch(url, {
-      method: 'POST',
-      headers: this.buildHeaders(false)
+      method,
+      headers: this.buildHeaders(method === 'POST'),
+      ...(method === 'POST' ? { body: JSON.stringify({ id }) } : {})
     }).catch(() => undefined);
   }
 
@@ -344,9 +515,10 @@ export class RestOtpClient implements IInboxClient {
 
   async fetchMessages(options: FetchInboxOptions = {}): Promise<InboxMessage[]> {
     const limit = Math.max(1, options.limit ?? 20);
-    const filtered = options.recipient
+    const recipient = options.recipientAlias ?? options.recipient;
+    const filtered = recipient
       ? this.recentMessages.filter((msg) =>
-          msg.recipient.toLowerCase().includes(options.recipient!.trim().toLowerCase())
+          msg.recipient.toLowerCase().includes(recipient.trim().toLowerCase())
         )
       : this.recentMessages;
     return filtered.slice(0, limit);
@@ -391,9 +563,10 @@ export class MockInboxClient implements IInboxClient {
       }
     ];
 
-    const filtered = options.recipient
+    const recipient = options.recipientAlias ?? options.recipient;
+    const filtered = recipient
       ? sampleMessages.filter((msg) =>
-          msg.recipient.toLowerCase().includes(options.recipient!.trim().toLowerCase())
+          msg.recipient.toLowerCase().includes(recipient.trim().toLowerCase())
         )
       : sampleMessages;
 

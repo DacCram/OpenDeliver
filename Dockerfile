@@ -30,7 +30,9 @@ COPY apps/frontend/package.json apps/frontend/
 
 RUN npm ci --omit=dev && npm cache clean --force
 
-RUN npx patchright install --with-deps chromium && chmod -R o+rx /ms-playwright
+RUN npx patchright install-deps chromium \
+  && npx patchright install chromium \
+  && chmod -R o+rx /ms-playwright
 
 COPY --from=builder /app/packages/shared/dist packages/shared/dist
 COPY --from=builder /app/apps/backend/dist apps/backend/dist

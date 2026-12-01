@@ -11,6 +11,7 @@ import {
   type VoucherRecord
 } from '@opendeliver/shared';
 import type { Page } from '../engine/browser-driver.js';
+import type { IEmailAliasProvider } from '../providers/email-alias.js';
 import type { IInboxClient } from '../providers/inbox-client.js';
 import { JsonStepExecutor, StepExecutionError } from './json-step-executor.js';
 import { mergeSelectorOverrides, type SelectorMap } from './selector-loader.js';
@@ -33,6 +34,8 @@ export interface AdapterSessionContext {
   deliveryAddress: string;
   currency: string;
   inboxClient?: IInboxClient;
+  emailAliasProvider?: IEmailAliasProvider;
+  emailAlias?: string;
   timeoutMs?: number;
 }
 
@@ -203,7 +206,11 @@ export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
     try {
       const executor = this.createExecutor(ctx.timeoutMs);
       await executor.navigateHome(ctx.page);
-      await executor.runOnboardingIfNeeded(ctx.page, ctx.inboxClient);
+      await executor.runOnboardingIfNeeded(ctx.page, ctx.inboxClient, {
+        runId: ctx.runId,
+        emailAliasProvider: ctx.emailAliasProvider,
+        emailAlias: ctx.emailAlias
+      });
       await executor.enterDeliveryAddress(ctx.page, ctx.deliveryAddress);
 
       const restaurants = this.getFallbackRestaurants();

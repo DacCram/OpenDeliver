@@ -4,7 +4,7 @@ export const DiagnosticCheckStatusSchema = z.enum(['ok', 'warn', 'error']);
 export type DiagnosticCheckStatus = z.infer<typeof DiagnosticCheckStatusSchema>;
 
 export const DiagnosticCheckResultSchema = z.object({
-  provider: z.enum(['browser', 'imap', 'otp']),
+  provider: z.enum(['browser', 'imap', 'otp', 'email-alias']),
   status: DiagnosticCheckStatusSchema,
   latencyMs: z.number().int().nonnegative(),
   summary: z.string().min(1),
@@ -23,9 +23,15 @@ export const DiagnosticsSummaryResponseSchema = z.object({
   providers: z.object({
     proxyConfigured: z.boolean(),
     proxyMasked: z.string().nullable(),
+    proxySaveBandwidthEnabled: z.boolean(),
+    proxyBlockedResourceTypes: z.array(z.string()),
+    bandwidthBlockedRequests: z.number().int().nonnegative(),
+    bandwidthEstimatedBytesSaved: z.number().int().nonnegative(),
     inboxProvider: z.string(),
     imapConfigured: z.boolean(),
     imapHostMasked: z.string().nullable(),
+    emailAliasProvider: z.string(),
+    emailAliasConfigured: z.boolean(),
     restOtpConfigured: z.boolean(),
     restOtpBaseUrlMasked: z.string().nullable(),
     webhookConfigured: z.boolean()

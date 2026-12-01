@@ -1,0 +1,74 @@
+services:
+  opendeliver:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: opendeliver:latest
+    restart: unless-stopped
+    env_file:
+      - ../../.env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOST: 0.0.0.0
+      DATA_DIR: /data
+      DATABASE_URL: file:/data/opendeliver.db
+      STORAGE_STATE_DIR: /data/states
+      COOKIE_SECURE: "true"
+    expose:
+      - "3000"
+    volumes:
+      - opendeliver_data:/data
+    networks:
+      - opendeliver_private
+    stop_grace_period: 20s
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://localhost:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    profiles: ["caddy"]
+    depends_on:
+      - opendeliver
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?Set PUBLIC_DOMAIN to your DuckDNS or sslip.io hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - opendeliver_private
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    depends_on:
+      - opendeliver
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN}
+    networks:
+      - opendeliver_private
+
+volumes:
+  opendeliver_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  opendeliver_private:
+    driver: bridge

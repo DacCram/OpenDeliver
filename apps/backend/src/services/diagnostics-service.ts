@@ -9,6 +9,11 @@ import type {
 import type { EnvConfig } from '../config/env.js';
 import type { DatabaseHandle } from '../db/client.js';
 import type { SessionContextService } from '../engine/session-context.js';
+import {
+  createEmailAliasProvider,
+  isEmailAliasConfigured,
+  type IEmailAliasProvider
+} from '../providers/email-alias.js';
 
 /**
  * Masks sensitive URLs (stripping userinfo/credentials and preserving only scheme + host).
@@ -39,11 +44,16 @@ function maskHost(host: string): string | null {
  * Provides 1-click runtime & provider diagnostics without ever exposing raw secrets.
  */
 export class DiagnosticsService {
+  private readonly emailAliasProvider: IEmailAliasProvider;
+
   constructor(
     private readonly env: EnvConfig,
     private readonly db: DatabaseHandle,
-    private readonly sessionContext: SessionContextService
-  ) {}
+    private readonly sessionContext: SessionContextService,
+    emailAliasProvider: IEmailAliasProvider = createEmailAliasProvider(env)
+  ) {
+    this.emailAliasProvider = emailAliasProvider;
+  }
 
   private async isDataDirWritable(): Promise<boolean> {
     try {
@@ -65,6 +75,7 @@ export class DiagnosticsService {
     );
     const restOtpConfigured = Boolean(this.env.OTP_API_BASE_URL.trim());
     const webhookConfigured = Boolean(this.env.INBOX_WEBHOOK_URL.trim());
+    const bandwidthSaver = this.sessionContext.getBandwidthSaverStatus();
 
     return {
       mockMode: this.env.MOCK_MODE,
@@ -76,9 +87,15 @@ export class DiagnosticsService {
       providers: {
         proxyConfigured: Boolean(proxyRaw),
         proxyMasked: maskUrl(proxyRaw),
+        proxySaveBandwidthEnabled: Boolean(proxyRaw) && bandwidthSaver.enabled,
+        proxyBlockedResourceTypes: bandwidthSaver.blockedResourceTypes,
+        bandwidthBlockedRequests: bandwidthSaver.blockedRequests,
+        bandwidthEstimatedBytesSaved: bandwidthSaver.estimatedBytesSaved,
         inboxProvider: this.env.INBOX_PROVIDER,
         imapConfigured,
         imapHostMasked: maskHost(this.env.IMAP_HOST),
+        emailAliasProvider: this.emailAliasProvider.providerName,
+        emailAliasConfigured: isEmailAliasConfigured(this.env),
         restOtpConfigured,
         restOtpBaseUrlMasked: maskUrl(this.env.OTP_API_BASE_URL),
         webhookConfigured
@@ -230,6 +247,39 @@ export class DiagnosticsService {
         latencyMs: Math.max(1, Date.now() - startedAt),
         summary: err instanceof Error ? err.message : 'IMAP diagnostic failed.',
         details: { host },
+        checkedAt
+      };
+    }
+  }
+
+  async testEmailAlias(): Promise<DiagnosticCheckResult> {
+    const startedAt = Date.now();
+    const checkedAt = new Date().toISOString();
+
+    try {
+      const alias = await this.emailAliasProvider.generateAlias({ runId: 'diagnostics' });
+      return {
+        provider: 'email-alias',
+        status: 'ok',
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        summary: `Generated email alias ${alias}.`,
+        details: {
+          alias,
+          provider: this.emailAliasProvider.providerName,
+          tokenConfigured: String(Boolean(this.env.DDG_EMAIL_TOKEN.trim()))
+        },
+        checkedAt
+      };
+    } catch (err) {
+      return {
+        provider: 'email-alias',
+        status: isEmailAliasConfigured(this.env) ? 'error' : 'warn',
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        summary: err instanceof Error ? err.message : 'Email alias diagnostic failed.',
+        details: {
+          provider: this.emailAliasProvider.providerName,
+          tokenConfigured: String(Boolean(this.env.DDG_EMAIL_TOKEN.trim()))
+        },
         checkedAt
       };
     }

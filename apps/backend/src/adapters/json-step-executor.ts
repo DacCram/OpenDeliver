@@ -10,7 +10,8 @@ import {
   capturePaymentHandoff,
   type PaymentHandoffCaptureResult
 } from '../engine/payment-handoff-capture.js';
-import { RestOtpClient, type IInboxClient } from '../providers/inbox-client.js';
+import type { IEmailAliasProvider } from '../providers/email-alias.js';
+import { ImapInboxClient, RestOtpClient, type IInboxClient } from '../providers/inbox-client.js';
 import type { SelectorMap } from './selector-loader.js';
 
 export class StepExecutionError extends Error {
@@ -84,7 +85,15 @@ export class JsonStepExecutor {
     await this.assertNoChallenge(page);
   }
 
-  async runOnboardingIfNeeded(page: Page, inboxClient?: IInboxClient): Promise<void> {
+  async runOnboardingIfNeeded(
+    page: Page,
+    inboxClient?: IInboxClient,
+    options: {
+      runId?: string;
+      emailAliasProvider?: IEmailAliasProvider;
+      emailAlias?: string;
+    } = {}
+  ): Promise<void> {
     const onboarding = this.selectors.onboarding;
     if (!onboarding) {
       return;
@@ -106,28 +115,46 @@ export class JsonStepExecutor {
       return;
     }
 
-    if (!(inboxClient instanceof RestOtpClient)) {
-      return;
-    }
+    const submitIdentifier = async (identifier: string): Promise<void> => {
+      const idInput = page.locator(onboarding.identifierInput!).first();
+      await idInput.waitFor({ state: 'visible', timeout: this.timeoutMs });
+      await idInput.fill(identifier);
+      await page.locator(onboarding.submitButton!).first().click({ timeout: this.timeoutMs });
+    };
 
-    await trigger.click({ timeout: this.timeoutMs });
-
-    await inboxClient.acquireAndWaitForOtp({
-      service: this.adapterId,
-      onChannelAllocated: async (address: string) => {
-        const idInput = page.locator(onboarding.identifierInput!).first();
-        await idInput.waitFor({ state: 'visible', timeout: this.timeoutMs });
-        await idInput.fill(address);
-        await page.locator(onboarding.submitButton!).first().click({ timeout: this.timeoutMs });
-      }
-    }).then(async ({ code }) => {
+    const submitCode = async (code: string): Promise<void> => {
       if (onboarding.otpInput && onboarding.otpSubmitButton) {
         const otpField = page.locator(onboarding.otpInput).first();
         await otpField.waitFor({ state: 'visible', timeout: this.timeoutMs });
         await otpField.fill(code);
         await page.locator(onboarding.otpSubmitButton).first().click({ timeout: this.timeoutMs });
       }
-    });
+    };
+
+    if (inboxClient instanceof RestOtpClient) {
+      await trigger.click({ timeout: this.timeoutMs });
+      const { code } = await inboxClient.acquireAndWaitForOtp({
+        service: this.adapterId,
+        onChannelAllocated: submitIdentifier
+      });
+      await submitCode(code);
+      return;
+    }
+
+    if (inboxClient instanceof ImapInboxClient) {
+      const alias =
+        options.emailAlias ??
+        (options.emailAliasProvider
+          ? await options.emailAliasProvider.generateAlias({ runId: options.runId })
+          : undefined);
+      if (!alias) {
+        return;
+      }
+      await trigger.click({ timeout: this.timeoutMs });
+      await submitIdentifier(alias);
+      const { code } = await inboxClient.waitForCode({ recipientAlias: alias });
+      await submitCode(code);
+    }
   }
 
   async enterDeliveryAddress(page: Page, deliveryAddress: string): Promise<void> {

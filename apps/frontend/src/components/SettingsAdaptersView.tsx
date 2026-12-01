@@ -51,7 +51,8 @@ export function SettingsAdaptersView({ onAdaptersChanged }: SettingsAdaptersView
   const [browserDiag, setBrowserDiag] = useState<DiagnosticCheckResult | null>(null);
   const [imapDiag, setImapDiag] = useState<DiagnosticCheckResult | null>(null);
   const [otpDiag, setOtpDiag] = useState<DiagnosticCheckResult | null>(null);
-  const [runningDiag, setRunningDiag] = useState<'browser' | 'imap' | 'otp' | null>(null);
+  const [emailAliasDiag, setEmailAliasDiag] = useState<DiagnosticCheckResult | null>(null);
+  const [runningDiag, setRunningDiag] = useState<'browser' | 'imap' | 'otp' | 'email-alias' | null>(null);
 
   const hydrateForm = useCallback((adapter: AdapterConfigRecord) => {
     setDisplayName(adapter.displayName);
@@ -204,7 +205,7 @@ export function SettingsAdaptersView({ onAdaptersChanged }: SettingsAdaptersView
     event.target.value = '';
   }
 
-  async function runCheck(kind: 'browser' | 'imap' | 'otp') {
+  async function runCheck(kind: 'browser' | 'imap' | 'otp' | 'email-alias') {
     setRunningDiag(kind);
     try {
       if (kind === 'browser') {
@@ -213,6 +214,9 @@ export function SettingsAdaptersView({ onAdaptersChanged }: SettingsAdaptersView
       } else if (kind === 'imap') {
         const res = await api.runImapDiagnostic();
         setImapDiag(res.result);
+      } else if (kind === 'email-alias') {
+        const res = await api.runEmailAliasDiagnostic();
+        setEmailAliasDiag(res.result);
       } else {
         const res = await api.runOtpDiagnostic();
         setOtpDiag(res.result);
@@ -272,7 +276,9 @@ export function SettingsAdaptersView({ onAdaptersChanged }: SettingsAdaptersView
                   : 'Direct (no proxy)'}
               </div>
               <div className="text-[11px] text-slate-500">
-                Active Contexts: {summary.activeBrowserContexts}
+                Active Contexts: {summary.activeBrowserContexts} · Bandwidth saver:{' '}
+                {summary.providers.proxySaveBandwidthEnabled ? 'on' : 'off'} (
+                {summary.providers.bandwidthBlockedRequests} blocked)
               </div>
             </div>
 
@@ -287,7 +293,9 @@ export function SettingsAdaptersView({ onAdaptersChanged }: SettingsAdaptersView
                   : 'Not configured'}
               </div>
               <div className="text-[11px] text-slate-500">
-                Active provider: {summary.providers.inboxProvider}
+                Active provider: {summary.providers.inboxProvider} · Alias:{' '}
+                {summary.providers.emailAliasProvider}
+                {summary.providers.emailAliasConfigured ? '' : ' (not configured)'}
               </div>
             </div>
 
@@ -308,7 +316,7 @@ export function SettingsAdaptersView({ onAdaptersChanged }: SettingsAdaptersView
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
           {[
             {
               key: 'browser' as const,
@@ -319,6 +327,11 @@ export function SettingsAdaptersView({ onAdaptersChanged }: SettingsAdaptersView
               key: 'imap' as const,
               label: 'Test IMAP Inbox',
               result: imapDiag
+            },
+            {
+              key: 'email-alias' as const,
+              label: 'Test Email Alias',
+              result: emailAliasDiag
             },
             {
               key: 'otp' as const,

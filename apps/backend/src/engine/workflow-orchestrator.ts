@@ -21,6 +21,7 @@ import type { EnvConfig } from '../config/env.js';
 import type { OpenDeliverRepository } from '../db/repositories.js';
 import { MockEngine } from '../mock/mock-engine.js';
 import type { PluginRegistry } from '../plugins/registry.js';
+import type { IEmailAliasProvider } from '../providers/email-alias.js';
 import type { IInboxClient } from '../providers/inbox-client.js';
 import type { JobScheduler } from '../scheduler/job-scheduler.js';
 import type { VoucherService } from '../services/voucher-service.js';
@@ -37,6 +38,7 @@ export interface WorkflowOrchestratorDeps {
   sessionContext: SessionContextService;
   storageStateStore: EncryptedStorageStateStore;
   inboxClient: IInboxClient;
+  emailAliasProvider: IEmailAliasProvider;
   eventBroker: EventBroker;
   scheduler: JobScheduler;
 }
@@ -53,10 +55,12 @@ export class WorkflowOrchestrator {
   private readonly sessionContext: SessionContextService;
   private readonly storageStateStore: EncryptedStorageStateStore;
   private readonly inboxClient: IInboxClient;
+  private readonly emailAliasProvider: IEmailAliasProvider;
   private readonly eventBroker: EventBroker;
   private readonly scheduler: JobScheduler;
   private readonly mockEngine: MockEngine;
   private readonly livePages = new Map<string, Page>();
+  private readonly runEmailAliases = new Map<string, string | null>();
   private readonly runCleanupMinutes = new Map<string, number>();
 
   constructor(deps: WorkflowOrchestratorDeps) {
@@ -67,6 +71,7 @@ export class WorkflowOrchestrator {
     this.sessionContext = deps.sessionContext;
     this.storageStateStore = deps.storageStateStore;
     this.inboxClient = deps.inboxClient;
+    this.emailAliasProvider = deps.emailAliasProvider;
     this.eventBroker = deps.eventBroker;
     this.scheduler = deps.scheduler;
     this.mockEngine = new MockEngine(deps.voucherService);
@@ -107,6 +112,33 @@ export class WorkflowOrchestrator {
     return run;
   }
 
+  private async ensureEmailAlias(runId: string): Promise<string | undefined> {
+    if (this.runEmailAliases.has(runId)) {
+      return this.runEmailAliases.get(runId) ?? undefined;
+    }
+
+    try {
+      const alias = await this.emailAliasProvider.generateAlias({ runId });
+      this.runEmailAliases.set(runId, alias);
+      await this.logStep(
+        runId,
+        'info',
+        'email_alias',
+        `Generated email alias ${alias} for verification messages.`
+      );
+      return alias;
+    } catch (err) {
+      this.runEmailAliases.set(runId, null);
+      await this.logStep(
+        runId,
+        'warn',
+        'email_alias',
+        err instanceof Error ? err.message : 'Email alias generation failed.'
+      );
+      return undefined;
+    }
+  }
+
   private async getLiveContext(
     run: OrderRunSnapshot,
     options: { reloadSavedState?: boolean } = {}
@@ -124,12 +156,16 @@ export class WorkflowOrchestrator {
       this.livePages.set(run.runId, page);
     }
 
+    const emailAlias = await this.ensureEmailAlias(run.runId);
+
     return {
       runId: run.runId,
       page,
       deliveryAddress: run.deliveryAddress,
       currency: run.pricing.currency,
       inboxClient: this.inboxClient,
+      emailAliasProvider: this.emailAliasProvider,
+      emailAlias,
       timeoutMs: this.env.PLAYWRIGHT_TIMEOUT_MS
     };
   }
@@ -621,6 +657,7 @@ export class WorkflowOrchestrator {
 
     await this.sessionContext.closeRunContext(runId);
     this.livePages.delete(runId);
+    this.runEmailAliases.delete(runId);
 
     const adapter = this.registry.getOrderWorkflow(run.adapterId);
     const cooldownSeconds = adapter?.descriptor.defaultCooldownSeconds ?? 180;
@@ -673,6 +710,7 @@ export class WorkflowOrchestrator {
 
     await this.sessionContext.closeRunContext(runId);
     this.livePages.delete(runId);
+    this.runEmailAliases.delete(runId);
     this.runCleanupMinutes.delete(runId);
     await this.storageStateStore.delete(runId).catch(() => undefined);
 
@@ -909,6 +947,7 @@ export class WorkflowOrchestrator {
 
   async shutdown(): Promise<void> {
     this.livePages.clear();
+    this.runEmailAliases.clear();
     await this.sessionContext.closeAll();
   }
 }
