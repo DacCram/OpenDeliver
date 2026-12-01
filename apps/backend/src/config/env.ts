@@ -1,0 +1,60 @@
+import { z } from 'zod';
+
+const strictBooleanString = (defaultValue: 'true' | 'false') =>
+  z
+    .enum(['true', 'false'])
+    .default(defaultValue)
+    .transform((value) => value === 'true');
+
+const EnvSchema = z.object({
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  HOST: z.string().min(1).default('0.0.0.0'),
+  MOCK_MODE: strictBooleanString('true'),
+
+  OWNER_ACCESS_SECRET: z.string().min(8).default('change-me-to-a-long-random-passphrase'),
+  SESSION_SECRET: z.string().min(8).default('change-me-to-a-32-char-random-hex-secret'),
+  COOKIE_SECURE: strictBooleanString('false'),
+  CORS_ORIGIN: z.string().default('http://localhost:5173'),
+  LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+  LOGIN_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+
+  DATABASE_URL: z.string().min(1).default('file:./data/opendeliver.db'),
+
+  DEFAULT_CURRENCY: z.string().min(3).max(3).default('GBP'),
+  DEFAULT_DELIVERY_ADDRESS: z.string().min(1).default('10 Example High Street, Demo Town'),
+
+  PLAYWRIGHT_HEADLESS: strictBooleanString('true'),
+  PLAYWRIGHT_PROXY_URL: z.string().default(''),
+  PLAYWRIGHT_VIEWPORT_WIDTH: z.coerce.number().int().positive().default(1280),
+  PLAYWRIGHT_VIEWPORT_HEIGHT: z.coerce.number().int().positive().default(800),
+  PLAYWRIGHT_LOCALE: z.string().min(1).default('en-GB'),
+  PLAYWRIGHT_TIMEZONE: z.string().min(1).default('Europe/London'),
+  PLAYWRIGHT_USER_AGENT: z.string().default(''),
+  PLAYWRIGHT_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
+
+  DELIVERY_ALPHA_BASE_URL: z.string().min(1).default('https://alpha-delivery.example.invalid'),
+  DELIVERY_BETA_BASE_URL: z.string().min(1).default('https://beta-eats.example.invalid'),
+
+  INBOX_PROVIDER: z.enum(['mock', 'imap', 'webhook']).default('mock'),
+  IMAP_HOST: z.string().default(''),
+  IMAP_PORT: z.coerce.number().int().positive().default(993),
+  IMAP_SECURE: strictBooleanString('true'),
+  IMAP_USER: z.string().default(''),
+  IMAP_PASS: z.string().default(''),
+  IMAP_MAILBOX: z.string().default('INBOX'),
+  IMAP_OTP_REGEX: z.string().default('\\b(\\d{4,8})\\b'),
+  INBOX_WEBHOOK_URL: z.string().default(''),
+  INBOX_WEBHOOK_TOKEN: z.string().default(''),
+
+  SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(5_000)
+});
+
+export type EnvConfig = z.infer<typeof EnvSchema>;
+
+/**
+ * Parse and validate environment variables into a strongly typed EnvConfig.
+ */
+export function parseEnv(source: NodeJS.ProcessEnv = process.env): EnvConfig {
+  return EnvSchema.parse(source);
+}

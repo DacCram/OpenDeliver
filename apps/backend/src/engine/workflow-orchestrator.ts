@@ -1,0 +1,677 @@
+import crypto from 'node:crypto';
+import type {
+  ApplyVoucherRequest,
+  BasketItem,
+  GeneratedCodeRecord,
+  OrderRunSnapshot,
+  RunErrorCode,
+  RunLogEvent,
+  StartOrderRunRequest,
+  StepTiming,
+  VoucherRecord
+} from '@opendeliver/shared';
+import {
+  AdapterError,
+  type AdapterSessionContext
+} from '../adapters/merchant-adapter.js';
+import type { EnvConfig } from '../config/env.js';
+import type { OpenDeliverRepository } from '../db/repositories.js';
+import { MockEngine } from '../mock/mock-engine.js';
+import type { PluginRegistry } from '../plugins/registry.js';
+import type { JobScheduler } from '../scheduler/job-scheduler.js';
+import type { VoucherService } from '../services/voucher-service.js';
+import type { EventBroker } from '../sse/event-broker.js';
+import type { Page } from './browser-driver.js';
+import type { SessionContextService } from './session-context.js';
+
+export interface WorkflowOrchestratorDeps {
+  env: EnvConfig;
+  repo: OpenDeliverRepository;
+  registry: PluginRegistry;
+  voucherService: VoucherService;
+  sessionContext: SessionContextService;
+  eventBroker: EventBroker;
+  scheduler: JobScheduler;
+}
+
+/**
+ * Coordinates order runs, code workflows, and post-order cleanup jobs across
+ * MOCK_MODE (MockEngine) and live Playwright execution (SessionContextService + Adapters).
+ */
+export class WorkflowOrchestrator {
+  private readonly env: EnvConfig;
+  private readonly repo: OpenDeliverRepository;
+  private readonly registry: PluginRegistry;
+  private readonly voucherService: VoucherService;
+  private readonly sessionContext: SessionContextService;
+  private readonly eventBroker: EventBroker;
+  private readonly scheduler: JobScheduler;
+  private readonly mockEngine: MockEngine;
+  private readonly livePages = new Map<string, Page>();
+  private readonly runCleanupMinutes = new Map<string, number>();
+
+  constructor(deps: WorkflowOrchestratorDeps) {
+    this.env = deps.env;
+    this.repo = deps.repo;
+    this.registry = deps.registry;
+    this.voucherService = deps.voucherService;
+    this.sessionContext = deps.sessionContext;
+    this.eventBroker = deps.eventBroker;
+    this.scheduler = deps.scheduler;
+    this.mockEngine = new MockEngine(deps.voucherService);
+  }
+
+  private async logStep(
+    runId: string,
+    level: RunLogEvent['level'],
+    step: string,
+    message: string
+  ): Promise<void> {
+    const event: RunLogEvent = {
+      id: `log_${crypto.randomBytes(6).toString('hex')}`,
+      runId,
+      timestamp: new Date().toISOString(),
+      level,
+      step,
+      message
+    };
+    await this.eventBroker.emitLog(runId, event);
+  }
+
+  private async saveAndBroadcast(run: OrderRunSnapshot): Promise<OrderRunSnapshot> {
+    const updated: OrderRunSnapshot = {
+      ...run,
+      updatedAt: new Date().toISOString()
+    };
+    await this.repo.saveRun(updated);
+    this.eventBroker.emitState(updated.runId, updated);
+    return updated;
+  }
+
+  private async requireRun(runId: string): Promise<OrderRunSnapshot> {
+    const run = await this.repo.getRun(runId);
+    if (!run) {
+      throw new AdapterError('INTERNAL_ERROR', `Order run "${runId}" was not found.`);
+    }
+    return run;
+  }
+
+  private async getLiveContext(run: OrderRunSnapshot): Promise<AdapterSessionContext> {
+    let page = this.livePages.get(run.runId);
+    if (!page || page.isClosed()) {
+      const ctx = await this.sessionContext.createRunContext(run.runId);
+      page = await ctx.newPage();
+      this.livePages.set(run.runId, page);
+    }
+
+    return {
+      runId: run.runId,
+      page,
+      deliveryAddress: run.deliveryAddress,
+      currency: run.pricing.currency
+    };
+  }
+
+  private classifyError(err: unknown): { code: RunErrorCode; message: string } {
+    if (err instanceof AdapterError) {
+      return { code: err.code, message: err.message };
+    }
+    return {
+      code: 'INTERNAL_ERROR',
+      message: err instanceof Error ? err.message : String(err)
+    };
+  }
+
+  private completeTiming(step: string, startedAtMs: number, status: StepTiming['status']): StepTiming {
+    const finishedAtMs = Date.now();
+    return {
+      step,
+      startedAt: new Date(startedAtMs).toISOString(),
+      finishedAt: new Date(finishedAtMs).toISOString(),
+      durationMs: Math.max(0, finishedAtMs - startedAtMs),
+      status
+    };
+  }
+
+  async startOrderRun(input: StartOrderRunRequest): Promise<OrderRunSnapshot> {
+    const adapter = this.registry.getOrderWorkflow(input.adapterId);
+    if (!adapter) {
+      throw new AdapterError('INTERNAL_ERROR', `Unknown order workflow adapter "${input.adapterId}".`);
+    }
+
+    const runId = `run_${crypto.randomBytes(6).toString('hex')}`;
+    const now = new Date().toISOString();
+    const deliveryAddress = input.deliveryAddress?.trim() || this.env.DEFAULT_DELIVERY_ADDRESS;
+    const currency = this.env.DEFAULT_CURRENCY;
+    const startedAtMs = Date.now();
+
+    if (input.scheduleCleanupMinutes) {
+      this.runCleanupMinutes.set(runId, input.scheduleCleanupMinutes);
+    }
+
+    let run: OrderRunSnapshot = {
+      runId,
+      adapterId: adapter.descriptor.id,
+      adapterName: adapter.descriptor.name,
+      mode: this.env.MOCK_MODE ? 'mock' : 'live',
+      state: 'initializing',
+      restaurantId: input.restaurantId ?? 'pending',
+      restaurantName: 'Initializing...',
+      deliveryAddress,
+      basket: [],
+      availableRestaurants: [],
+      availablePoolVouchers: [],
+      cutleryRequested: false,
+      voucherMode: 'none',
+      voucherCode: null,
+      voucherVaultId: null,
+      pricing: {
+        currency,
+        subtotalCents: 0,
+        deliveryFeeCents: 0,
+        serviceFeeCents: 0,
+        voucherDiscountCents: 0,
+        totalCents: 0
+      },
+      cleanupJobId: null,
+      cleanupScheduledFor: null,
+      handoff: null,
+      errorCode: null,
+      errorMessage: null,
+      stepTimings: [],
+      createdAt: now,
+      updatedAt: now
+    };
+
+    run = await this.saveAndBroadcast(run);
+    await this.logStep(
+      runId,
+      'info',
+      'initialize',
+      `Starting ${run.mode.toUpperCase()} order run for ${adapter.descriptor.name} (${deliveryAddress}).`
+    );
+
+    try {
+      const initResult = this.env.MOCK_MODE
+        ? this.mockEngine.initializeRun({
+            adapterId: adapter.descriptor.id,
+            restaurantId: input.restaurantId,
+            currency
+          })
+        : await adapter.initializeSession(await this.getLiveContext(run), input.restaurantId);
+
+      run = await this.saveAndBroadcast({
+        ...run,
+        state: 'review_ready',
+        restaurantId: initResult.selectedRestaurant.id,
+        restaurantName: initResult.selectedRestaurant.name,
+        availableRestaurants: initResult.restaurants,
+        availablePoolVouchers: initResult.poolVouchers,
+        basket: initResult.basket,
+        pricing: initResult.pricing,
+        stepTimings: [
+          ...run.stepTimings,
+          this.completeTiming('initialize', startedAtMs, 'success')
+        ]
+      });
+
+      await this.logStep(
+        runId,
+        'success',
+        'initialize',
+        `Basket ready at ${initResult.selectedRestaurant.name} (${initResult.basket.length} items).`
+      );
+
+      return run;
+    } catch (err) {
+      const { code, message } = this.classifyError(err);
+      await this.sessionContext.closeRunContext(runId);
+      this.livePages.delete(runId);
+
+      await this.saveAndBroadcast({
+        ...run,
+        state: 'failed',
+        errorCode: code,
+        errorMessage: message,
+        stepTimings: [
+          ...run.stepTimings,
+          this.completeTiming('initialize', startedAtMs, 'failed')
+        ]
+      });
+      await this.logStep(runId, 'error', 'initialize', message);
+      throw err;
+    }
+  }
+
+  async updateBasket(runId: string, items: BasketItem[]): Promise<OrderRunSnapshot> {
+    const run = await this.requireRun(runId);
+    const startedAtMs = Date.now();
+
+    let pricing = run.pricing;
+    if (this.env.MOCK_MODE) {
+      const recalc = await this.mockEngine.recalculatePricing(run, items);
+      pricing = recalc.pricing;
+    } else {
+      const adapter = this.registry.getOrderWorkflow(run.adapterId);
+      if (!adapter) {
+        throw new AdapterError('INTERNAL_ERROR', `Adapter "${run.adapterId}" not found.`);
+      }
+      const ctx = await this.getLiveContext(run);
+      await adapter.updateBasket(ctx, items);
+
+      const restaurant = run.availableRestaurants.find((r) => r.id === run.restaurantId);
+      const resolved = await this.voucherService.resolveAndPrice({
+        items,
+        deliveryFeeCents: restaurant?.deliveryFeeCents ?? run.pricing.deliveryFeeCents,
+        serviceFeeCents: restaurant?.serviceFeeCents ?? run.pricing.serviceFeeCents,
+        currency: run.pricing.currency,
+        mode: run.voucherMode,
+        voucherCode: run.voucherCode,
+        voucherVaultId: run.voucherVaultId,
+        poolVouchers: run.availablePoolVouchers
+      });
+      pricing = resolved.pricing;
+    }
+
+    const updated = await this.saveAndBroadcast({
+      ...run,
+      basket: items,
+      pricing,
+      handoff: null,
+      state: 'review_ready',
+      stepTimings: [
+        ...run.stepTimings,
+        this.completeTiming('update_basket', startedAtMs, 'success')
+      ]
+    });
+
+    await this.logStep(runId, 'info', 'update_basket', `Updated basket (${items.length} line items).`);
+    return updated;
+  }
+
+  async updateCutlery(runId: string, cutleryRequested: boolean): Promise<OrderRunSnapshot> {
+    const run = await this.requireRun(runId);
+    const startedAtMs = Date.now();
+
+    if (!this.env.MOCK_MODE) {
+      const adapter = this.registry.getOrderWorkflow(run.adapterId);
+      if (!adapter) {
+        throw new AdapterError('INTERNAL_ERROR', `Adapter "${run.adapterId}" not found.`);
+      }
+      await adapter.toggleCutlery(await this.getLiveContext(run), cutleryRequested);
+    }
+
+    const updated = await this.saveAndBroadcast({
+      ...run,
+      cutleryRequested,
+      stepTimings: [
+        ...run.stepTimings,
+        this.completeTiming('update_cutlery', startedAtMs, 'success')
+      ]
+    });
+
+    await this.logStep(
+      runId,
+      'info',
+      'update_cutlery',
+      cutleryRequested ? 'Cutlery requested for order.' : 'Cutlery opted out.'
+    );
+    return updated;
+  }
+
+  async applyVoucher(runId: string, req: ApplyVoucherRequest): Promise<OrderRunSnapshot> {
+    const run = await this.requireRun(runId);
+    const startedAtMs = Date.now();
+
+    try {
+      let pricing = run.pricing;
+      let resolvedCode: string | null = req.voucherCode ?? null;
+      let resolvedVaultId: string | null = req.voucherVaultId ?? null;
+
+      if (this.env.MOCK_MODE) {
+        const result = await this.mockEngine.recalculatePricing(run, run.basket, {
+          mode: req.mode,
+          voucherCode: req.voucherCode,
+          voucherVaultId: req.voucherVaultId
+        });
+        pricing = result.pricing;
+        resolvedCode = result.voucherCode;
+        resolvedVaultId = result.voucherVaultId;
+      } else {
+        const adapter = this.registry.getOrderWorkflow(run.adapterId);
+        if (!adapter) {
+          throw new AdapterError('INTERNAL_ERROR', `Adapter "${run.adapterId}" not found.`);
+        }
+        const restaurant = run.availableRestaurants.find((r) => r.id === run.restaurantId);
+        const resolved = await this.voucherService.resolveAndPrice({
+          items: run.basket,
+          deliveryFeeCents: restaurant?.deliveryFeeCents ?? run.pricing.deliveryFeeCents,
+          serviceFeeCents: restaurant?.serviceFeeCents ?? run.pricing.serviceFeeCents,
+          currency: run.pricing.currency,
+          mode: req.mode,
+          voucherCode: req.voucherCode,
+          voucherVaultId: req.voucherVaultId,
+          poolVouchers: run.availablePoolVouchers
+        });
+
+        await adapter.applyVoucher(
+          await this.getLiveContext(run),
+          resolved.appliedVoucher?.code ?? null
+        );
+        pricing = resolved.pricing;
+        resolvedCode = resolved.appliedVoucher?.code ?? null;
+        resolvedVaultId =
+          resolved.appliedVoucher?.source === 'vault' ? resolved.appliedVoucher.id : null;
+      }
+
+      const updated = await this.saveAndBroadcast({
+        ...run,
+        voucherMode: req.mode,
+        voucherCode: resolvedCode,
+        voucherVaultId: resolvedVaultId,
+        pricing,
+        handoff: null,
+        state: 'review_ready',
+        errorCode: null,
+        errorMessage: null,
+        stepTimings: [
+          ...run.stepTimings,
+          this.completeTiming('apply_voucher', startedAtMs, 'success')
+        ]
+      });
+
+      await this.logStep(
+        runId,
+        'success',
+        'apply_voucher',
+        req.mode === 'none'
+          ? 'Cleared voucher selection.'
+          : `Applied ${req.mode} voucher (${resolvedCode ?? 'selected'}).`
+      );
+      return updated;
+    } catch (err) {
+      const { code, message } = this.classifyError(err);
+      await this.logStep(runId, 'warn', 'apply_voucher', message);
+      throw new AdapterError(code, message, err);
+    }
+  }
+
+  async changeRestaurant(runId: string, restaurantId: string): Promise<OrderRunSnapshot> {
+    const run = await this.requireRun(runId);
+    const startedAtMs = Date.now();
+
+    const selection = this.env.MOCK_MODE
+      ? this.mockEngine.selectRestaurant(run, restaurantId)
+      : await (async () => {
+          const adapter = this.registry.getOrderWorkflow(run.adapterId);
+          if (!adapter) {
+            throw new AdapterError('INTERNAL_ERROR', `Adapter "${run.adapterId}" not found.`);
+          }
+          return adapter.selectRestaurant(await this.getLiveContext(run), restaurantId);
+        })();
+
+    const updated = await this.saveAndBroadcast({
+      ...run,
+      restaurantId: selection.restaurant.id,
+      restaurantName: selection.restaurant.name,
+      basket: selection.basket,
+      pricing: selection.pricing,
+      voucherMode: 'none',
+      voucherCode: null,
+      voucherVaultId: null,
+      handoff: null,
+      state: 'review_ready',
+      stepTimings: [
+        ...run.stepTimings,
+        this.completeTiming('change_restaurant', startedAtMs, 'success')
+      ]
+    });
+
+    await this.logStep(
+      runId,
+      'info',
+      'change_restaurant',
+      `Switched restaurant to ${selection.restaurant.name}.`
+    );
+    return updated;
+  }
+
+  async recheckOrder(
+    runId: string
+  ): Promise<{ run: OrderRunSnapshot; drifted: boolean; deltaCents: number }> {
+    const run = await this.requireRun(runId);
+    const startedAtMs = Date.now();
+
+    const result = this.env.MOCK_MODE
+      ? await this.mockEngine.recheckOrder(run)
+      : await (async () => {
+          const adapter = this.registry.getOrderWorkflow(run.adapterId);
+          if (!adapter) {
+            throw new AdapterError('INTERNAL_ERROR', `Adapter "${run.adapterId}" not found.`);
+          }
+          return adapter.recheckTotal(await this.getLiveContext(run), run.pricing.totalCents);
+        })();
+
+    const updated = await this.saveAndBroadcast({
+      ...run,
+      pricing: result.pricing,
+      handoff: result.drifted ? null : run.handoff,
+      stepTimings: [
+        ...run.stepTimings,
+        this.completeTiming('recheck_order', startedAtMs, 'success')
+      ]
+    });
+
+    await this.logStep(
+      runId,
+      result.drifted ? 'warn' : 'success',
+      'recheck_order',
+      result.drifted
+        ? `Checkout total drifted by ${result.deltaCents} minor units. Review updated total before paying.`
+        : 'Checkout total verified with zero drift.'
+    );
+
+    return {
+      run: updated,
+      drifted: result.drifted,
+      deltaCents: result.deltaCents
+    };
+  }
+
+  async initiateApplePayHandoff(runId: string): Promise<OrderRunSnapshot> {
+    const run = await this.requireRun(runId);
+    const startedAtMs = Date.now();
+
+    const handoff = this.env.MOCK_MODE
+      ? this.mockEngine.createApplePayHandoff(run)
+      : await (async () => {
+          const adapter = this.registry.getOrderWorkflow(run.adapterId);
+          if (!adapter) {
+            throw new AdapterError('INTERNAL_ERROR', `Adapter "${run.adapterId}" not found.`);
+          }
+          return adapter.prepareApplePayHandoff(
+            await this.getLiveContext(run),
+            run.pricing.totalCents
+          );
+        })();
+
+    const updated = await this.saveAndBroadcast({
+      ...run,
+      state: 'awaiting_apple_pay',
+      handoff,
+      stepTimings: [
+        ...run.stepTimings,
+        this.completeTiming('apple_pay_handoff', startedAtMs, 'success')
+      ]
+    });
+
+    await this.logStep(
+      runId,
+      'info',
+      'apple_pay_handoff',
+      'Apple Pay handoff ready. Awaiting owner payment confirmation.'
+    );
+    return updated;
+  }
+
+  async confirmOrderPaid(runId: string): Promise<OrderRunSnapshot> {
+    const run = await this.requireRun(runId);
+    const startedAtMs = Date.now();
+
+    await this.sessionContext.closeRunContext(runId);
+    this.livePages.delete(runId);
+
+    const adapter = this.registry.getOrderWorkflow(run.adapterId);
+    const cooldownSeconds = adapter?.descriptor.defaultCooldownSeconds ?? 180;
+    const cooldownUntil = new Date(Date.now() + cooldownSeconds * 1000).toISOString();
+    await this.repo.setModuleCooldown(run.adapterId, cooldownUntil);
+
+    let cleanupJobId: string | null = run.cleanupJobId;
+    let cleanupScheduledFor: string | null = run.cleanupScheduledFor;
+
+    const cleanupMinutes = this.runCleanupMinutes.get(runId);
+    if (cleanupMinutes && cleanupMinutes > 0) {
+      const scheduledJob = await this.scheduler.scheduleJob({
+        type: 'post_order_cleanup',
+        moduleId: run.adapterId,
+        runId,
+        runAt: new Date(Date.now() + cleanupMinutes * 60_000)
+      });
+      cleanupJobId = scheduledJob.id;
+      cleanupScheduledFor = scheduledJob.runAt;
+      this.runCleanupMinutes.delete(runId);
+    }
+
+    const updated = await this.saveAndBroadcast({
+      ...run,
+      state: 'completed',
+      cleanupJobId,
+      cleanupScheduledFor,
+      stepTimings: [
+        ...run.stepTimings,
+        this.completeTiming('confirm_paid', startedAtMs, 'success')
+      ]
+    });
+
+    await this.logStep(
+      runId,
+      'success',
+      'confirm_paid',
+      `Order marked paid & completed. Cooldown active until ${cooldownUntil}.`
+    );
+    return updated;
+  }
+
+  async cancelOrderRun(runId: string): Promise<OrderRunSnapshot> {
+    const run = await this.requireRun(runId);
+    const startedAtMs = Date.now();
+
+    await this.sessionContext.closeRunContext(runId);
+    this.livePages.delete(runId);
+    this.runCleanupMinutes.delete(runId);
+
+    if (run.cleanupJobId) {
+      await this.scheduler.cancelJob(run.cleanupJobId).catch(() => undefined);
+    }
+
+    const updated = await this.saveAndBroadcast({
+      ...run,
+      state: 'cancelled',
+      handoff: null,
+      stepTimings: [
+        ...run.stepTimings,
+        this.completeTiming('cancel_run', startedAtMs, 'success')
+      ]
+    });
+
+    await this.logStep(runId, 'warn', 'cancel_run', 'Order run cancelled by operator.');
+    return updated;
+  }
+
+  async runCodeWorkflow(moduleId: string): Promise<GeneratedCodeRecord> {
+    const workflow = this.registry.getCodeWorkflow(moduleId);
+    if (!workflow) {
+      throw new AdapterError('INTERNAL_ERROR', `Code workflow "${moduleId}" not found.`);
+    }
+
+    const generated = this.env.MOCK_MODE
+      ? this.mockEngine.generateSingleUsePromoCode(moduleId)
+      : await workflow.generateCode();
+
+    const record: GeneratedCodeRecord = {
+      id: `code_${crypto.randomBytes(6).toString('hex')}`,
+      ...generated,
+      savedToVaultId: null,
+      createdAt: new Date().toISOString()
+    };
+
+    await this.repo.createGeneratedCode(record);
+
+    const cooldownUntil = new Date(
+      Date.now() + workflow.descriptor.defaultCooldownSeconds * 1000
+    ).toISOString();
+    await this.repo.setModuleCooldown(moduleId, cooldownUntil);
+
+    return record;
+  }
+
+  async saveCodeToVault(codeId: string): Promise<VoucherRecord> {
+    const codes = await this.repo.listGeneratedCodes(200);
+    const codeRecord = codes.find((c) => c.id === codeId);
+    if (!codeRecord) {
+      throw new AdapterError('INTERNAL_ERROR', `Generated code "${codeId}" not found.`);
+    }
+
+    const voucher = await this.voucherService.createVoucher({
+      code: codeRecord.code,
+      label: `Generated: ${codeRecord.discountSummary}`,
+      merchantTag: codeRecord.merchantTag,
+      discountType: 'percentage',
+      discountValue: 20,
+      minOrderCents: 1200,
+      maxDiscountCents: 800,
+      expiryNote: 'Saved from Promo Code Generator',
+      isActive: true
+    });
+
+    await this.repo.markGeneratedCodeSaved(codeId, voucher.id);
+    return voucher;
+  }
+
+  async executePostOrderCleanup(runId: string, moduleId: string): Promise<void> {
+    if (this.env.MOCK_MODE) {
+      await this.logStep(
+        runId,
+        'info',
+        'post_order_cleanup',
+        `MOCK_MODE post-order cleanup executed for module ${moduleId}.`
+      );
+      return;
+    }
+
+    const adapter = this.registry.getOrderWorkflow(moduleId);
+    if (!adapter) {
+      throw new AdapterError('INTERNAL_ERROR', `Adapter "${moduleId}" not found for cleanup.`);
+    }
+
+    const run = await this.requireRun(runId);
+    try {
+      const ctx = await this.getLiveContext(run);
+      await adapter.runPostOrderCleanup(ctx);
+      await this.logStep(
+        runId,
+        'success',
+        'post_order_cleanup',
+        `Post-order cleanup completed for ${adapter.descriptor.name}.`
+      );
+    } finally {
+      await this.sessionContext.closeRunContext(runId);
+      this.livePages.delete(runId);
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    this.livePages.clear();
+    await this.sessionContext.closeAll();
+  }
+}

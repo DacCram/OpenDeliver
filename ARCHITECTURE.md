@@ -1,0 +1,94 @@
+# OpenDeliver Architecture
+
+## 1. System Overview
+
+**OpenDeliver** is a self-hosted, cloud-deployable full-stack TypeScript web application pairing a modular Playwright workflow automation engine with a standalone dark-mode Progressive Web App (PWA) frontend. It manages automated food-delivery checkout reviews, personal vouchers (Voucher Vault), reusable credential/pass resource pools, single-use code workflows, and persistent scheduled post-run cleanup jobs—pausing cleanly at checkout for human-in-the-loop Apple Pay handoff on an iPhone.
+
+```
+┌────────────────────────────────────────────────────────────────────────────┐
+│                        Single Container / Single Port                      │
+│  ┌──────────────────────────┐        ┌──────────────────────────────────┐  │
+│  │   React + Vite + Tailwind│  REST  │       Fastify API Server         │  │
+│  │   Dark-Mode PWA Bundle   │◄──────►│  - Single-Owner Auth (Cookie)    │  │
+│  │   (served via @fastify/  │  SSE   │  - SSE Log & State Streamer      │  │
+│  │    static in production) │        │  - Persistent JobScheduler       │  │
+│  └──────────────────────────┘        │  - PluginRegistry & VoucherSvc   │  │
+│                                      └───────────────┬──────────────────┘  │
+│                                                      │                     │
+│                          ┌───────────────────────────┴──────────────────┐  │
+│                          ▼                                              ▼  │
+│         ┌────────────────────────────────┐            ┌─────────────────┐  │
+│         │   WorkflowOrchestrator         │            │  Drizzle ORM    │  │
+│         │  - MOCK_MODE=true  -> MockEngine│            │  - SQLite (libsql│ │
+│         │  - MOCK_MODE=false -> Live     │            │    default)     │  │
+│         │    SessionContextService +     │            │  - PostgreSQL   │  │
+│         │    IMerchantAdapter + JSON     │            │    (via DB_URL) │  │
+│         │    selectors                   │            └─────────────────┘  │
+│         └────────────────┬───────────────┘                                 │
+│                          ▼                                                 │
+│         ┌────────────────────────────────┐                                 │
+│         │  browser-driver.ts (ONLY file  │                                 │
+│         │  importing playwright-core)    │                                 │
+│         └────────────────────────────────┘                                 │
+└────────────────────────────────────────────────────────────────────────────┘
+```
+
+## 2. Monorepo Layout
+
+- `packages/shared` (`@opendeliver/shared`): Single source of truth for TypeScript interfaces, Zod schemas, REST/SSE contracts, and deterministic basket/voucher pricing math (`calculatePricingBreakdown`, `detectTotalDrift`).
+- `apps/backend` (`@opendeliver/backend`): Fastify REST + SSE API, single-owner authentication, Drizzle ORM persistence (SQLite & PostgreSQL), persistent `JobScheduler`, `SessionContextService`, `IInboxClient`, `VoucherService`, `PluginRegistry`, externalized JSON selector maps, `IMerchantAdapter` templates (`delivery-alpha`, `delivery-beta`), and the strictly isolated `MockEngine`.
+- `apps/frontend` (`@opendeliver/frontend`): Standalone dark-mode React + Vite + Tailwind CSS PWA with mobile-first navigation, Module Dashboard, Order Review & Checkout screen (with Apple Pay QR handoff modal), Resource Pool & Inbox viewer, Code Workflows view, Voucher Vault CRUD, and Run History & Diagnostics.
+
+## 3. Single-Port Production Serving
+
+In development (`NODE_ENV=development`), Vite serves the frontend on port `5173` and proxies `/api/*` to the backend on port `3000`.
+In production (`NODE_ENV=production`), `apps/backend` serves the compiled `apps/frontend/dist` bundle via `@fastify/static` with an SPA fallback to `index.html` for non-API/health GET requests. Cloud deployments expose only one container and one port (`PORT`, default `3000`).
+
+## 4. Security & Single-Owner Authentication
+
+- **Owner Secret Verification**: `POST /api/auth/login` compares the submitted secret against `OWNER_ACCESS_SECRET` using constant-time `crypto.timingSafeEqual` over SHA-256 digests.
+- **Session Cookie**: Issues an HMAC-SHA256 signed session token stored in an `HttpOnly`, `SameSite=Lax`, `Path=/` cookie (`od_session`), marked `Secure` when `COOKIE_SECURE=true` or `NODE_ENV=production`.
+- **Route Protection**: Every `/api/*` endpoint (except `/api/auth/login`, `/api/auth/logout`, `/api/auth/session`) enforces `requireOwnerAuth`. `/healthz` and `/readyz` remain public for container health probes.
+- **Hardening**: `@fastify/helmet` security headers, strict `@fastify/cors` origin configuration, and `@fastify/rate-limit` on `/api/auth/login`.
+
+## 5. Unified Workflow Plugin Registry
+
+`PluginRegistry` registers strongly typed modules across three archetypes:
+1. `order-workflow`: Full checkout review pipelines (`delivery-alpha`, `delivery-beta`). Supports session initialization, restaurant selection, basket & item modifier editing, cutlery toggle, voucher application (pool or custom Vault), total recheck, scheduled post-order cleanup, and Apple Pay handoff pause.
+2. `resource-pool`: Stored user credentials, loyalty links, or passes (`loyalty-passes-pool`, `perk-accounts-pool`) with live stock counts, atomic database claim locking (`UPDATE ... WHERE id = ... AND status = 'available'`), and optional verification-code inbox viewer.
+3. `code-workflow`: Automated workflows returning redeemable single-use promo codes (`promo-code-generator`) that can be copied or saved directly to the Voucher Vault.
+
+## 6. Clean Provider & Driver Abstractions
+
+- **Driver Isolation**: `playwright-core` is imported **only** inside `apps/backend/src/engine/browser-driver.ts`. Swapping to a patched or alternative Playwright-compatible driver requires changing a single import line in that file.
+- **`SessionContextService`**: Lazily launches Chromium and provisions a fresh, isolated `BrowserContext` per run with clean `storageState` and configurable per-run proxy URL, viewport, locale, timezone, and user-agent. Tracks active contexts by `runId` and guarantees teardown on cancellation, completion, or `SIGTERM`/`SIGINT`.
+- **`IInboxClient`**: Pluggable verification message/OTP extractor with `ImapInboxClient` (via `imapflow` + configurable regex), `WebhookInboxClient` (configurable REST endpoint + bearer token), and `MockInboxClient`.
+- **`IMerchantAdapter` & External JSON Selectors**: Site-specific URLs (from env) and DOM selectors (from `apps/backend/selectors/*.selectors.json`, validated with Zod) are strictly isolated per adapter.
+
+## 7. Decoupled `VoucherService` & Personal Voucher Vault
+
+Every order run supports three voucher modes:
+- `'none'`: No voucher applied.
+- `'pool'`: Select an active promo from the adapter's configured promo pool.
+- `'custom'`: Apply a user-owned code entered inline or chosen from the persistent **Voucher Vault** (SQLite/PostgreSQL CRUD with merchant tagging, discount type/value, minimum spend, max cap, and expiry notes).
+
+Pricing math is computed deterministically in `@opendeliver/shared` (`calculatePricingBreakdown`) so backend, mock engine, and tests share identical calculations.
+
+## 8. Persistence, Scheduler & SSE Telemetry
+
+- **Dual-Dialect Drizzle ORM**: Uses `@libsql/client` + `drizzle-orm/libsql` for SQLite by default (`file:./data/opendeliver.db`), and `pg` + `drizzle-orm/node-postgres` when `DATABASE_URL` begins with `postgres://` or `postgresql://`. Idempotent SQL migrations run automatically at startup.
+- **Persistent `JobScheduler`**: Backed by the `scheduled_jobs` table. Recovers pending `scheduled`, `retrying`, and interrupted `running` jobs on container restart, enforces module cooldowns (`cooldown_release`), executes `post_order_cleanup` hooks on countdown expiry or immediate trigger, retries with exponential backoff, and raises `alert_active` flags on failure for the UI.
+- **SSE Live Stream**: `EventBroker` streams real-time `log`, `state`, and `ping` events over `/api/runs/:runId/events` while persisting logs to `run_logs` for replay.
+
+## 9. `MOCK_MODE` Separation & Error Handling
+
+- `MOCK_MODE=true` routes all workflow execution to `MockEngine`, which has zero imports of `browser-driver.ts` or `SessionContextService`. A visible banner is displayed across the PWA whenever `mockMode` is active.
+- Structured `RunErrorCode` classification (`PLAYWRIGHT_TIMEOUT`, `CHALLENGE_REQUIRED`, `INVALID_VOUCHER`, `TOTAL_CHANGED`, `ADAPTER_SELECTOR_MISMATCH`, `AUTH_EXPIRED`, `INTERNAL_ERROR`) surfaces actionable recovery banners and safe `Cancel setup` paths in the UI.
+
+## 10. Container Cloud Deployment
+
+Targeted exclusively at persistent container runtimes (Docker, Fly.io, Render, Railway) capable of running Chromium and background workers:
+- Multi-stage `Dockerfile` pre-installs Playwright Chromium OS dependencies (`npx playwright-core install --with-deps chromium`).
+- Persistent volume mounted at `/data` for SQLite storage.
+- `/healthz` and `/readyz` endpoints for readiness/liveness checks.
+- `SIGTERM`/`SIGINT` handlers cleanly stop the scheduler, close active browser contexts, close Fastify, and close database connections.

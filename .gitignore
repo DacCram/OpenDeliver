@@ -1,0 +1,38 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Databases & local persistent storage
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+data/
+
+# Playwright artifacts & browser profiles
+playwright-report/
+test-results/
+traces/
+.playwright/
+profiles/
+cookies/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Dependencies & build output
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+.turbo/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp

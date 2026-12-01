@@ -1,0 +1,13 @@
+{
+  "addressInput": "[data-testid='address-input'], input[name='delivery-address']",
+  "restaurantCard": "[data-testid='restaurant-card']",
+  "basketItem": "[data-testid='basket-item']",
+  "cutleryToggle": "[data-testid='cutlery-toggle'], input[name='cutlery']",
+  "voucherInput": "[data-testid='voucher-input'], input[name='voucherCode']",
+  "voucherApplyBtn": "[data-testid='voucher-apply-btn'], button[type='submit'][data-action='apply-voucher']",
+  "voucherErrorBanner": "[data-testid='voucher-error-banner'], [role='alert'].voucher-error",
+  "totalPrice": "[data-testid='checkout-total-price']",
+  "applePayButton": "[data-testid='apple-pay-button'], button[data-payment='apple-pay']",
+  "challengeInterstitial": "[data-testid='challenge-interstitial'], iframe[title*='challenge' i]",
+  "postOrderCancelLink": "[data-testid='post-order-cancel-link'], a[data-action='cancel-pass']"
+}

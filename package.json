@@ -1,0 +1,35 @@
+{
+  "name": "opendeliver-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "OpenDeliver — Modular Playwright workflow automation engine with dark-mode PWA frontend",
+  "workspaces": [
+    "packages/shared",
+    "apps/backend",
+    "apps/frontend"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspaces --if-present",
+    "dev:backend": "npm run dev -w @opendeliver/backend",
+    "dev:frontend": "npm run dev -w @opendeliver/frontend",
+    "build": "npm run build -w @opendeliver/shared && npm run build -w @opendeliver/frontend && npm run build -w @opendeliver/backend",
+    "start": "npm run start -w @opendeliver/backend",
+    "typecheck": "npm run typecheck -w @opendeliver/shared && npm run typecheck -w @opendeliver/backend && npm run typecheck -w @opendeliver/frontend",
+    "lint": "eslint packages/shared/src apps/backend/src apps/frontend/src",
+    "test": "npm run test -w @opendeliver/shared && npm run test -w @opendeliver/backend"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@types/node": "^22.15.0",
+    "eslint": "^9.39.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.4.20",
+    "globals": "^16.0.0",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.32.0",
+    "vitest": "^3.1.3"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

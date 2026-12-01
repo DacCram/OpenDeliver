@@ -1,0 +1,38 @@
+services:
+  opendeliver:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    volumes:
+      - opendeliver_data:/data
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOST: 0.0.0.0
+      MOCK_MODE: ${MOCK_MODE:-true}
+      OWNER_ACCESS_SECRET: ${OWNER_ACCESS_SECRET:-change-me-to-a-long-random-passphrase}
+      SESSION_SECRET: ${SESSION_SECRET:-change-me-to-a-32-char-random-hex-secret}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      DATABASE_URL: ${DATABASE_URL:-file:/data/opendeliver.db}
+      DEFAULT_CURRENCY: ${DEFAULT_CURRENCY:-GBP}
+      DEFAULT_DELIVERY_ADDRESS: ${DEFAULT_DELIVERY_ADDRESS:-10 Example High Street, Demo Town}
+      INBOX_PROVIDER: ${INBOX_PROVIDER:-mock}
+    stop_grace_period: 20s
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://localhost:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  opendeliver_data:

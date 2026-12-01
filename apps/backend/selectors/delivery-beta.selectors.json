@@ -1,0 +1,13 @@
+{
+  "addressInput": "[data-qa='location-search-input'], input[placeholder*='postcode' i]",
+  "restaurantCard": "[data-qa='merchant-tile']",
+  "basketItem": "[data-qa='cart-line-item']",
+  "cutleryToggle": "[data-qa='utensils-switch'], input[name='utensils']",
+  "voucherInput": "[data-qa='promo-code-field'], input[name='promoCode']",
+  "voucherApplyBtn": "[data-qa='promo-apply-button']",
+  "voucherErrorBanner": "[data-qa='promo-error-message'], .promo-validation-error",
+  "totalPrice": "[data-qa='order-summary-total']",
+  "applePayButton": "[data-qa='express-apple-pay-btn']",
+  "challengeInterstitial": "[data-qa='security-gate'], #challenge-running",
+  "postOrderCancelLink": "[data-qa='subscription-cancel-action']"
+}
