@@ -49,6 +49,17 @@ export class PluginRegistry {
     return this.allDescriptors.get(id);
   }
 
+  listOrderWorkflows(): IMerchantAdapter[] {
+    return Array.from(this.orderWorkflows.values());
+  }
+
+  syncOrderWorkflowDescriptor(adapterId: string): void {
+    const adapter = this.orderWorkflows.get(adapterId);
+    if (adapter) {
+      this.allDescriptors.set(adapterId, adapter.descriptor);
+    }
+  }
+
   listDescriptors(): ModuleDescriptor[] {
     return Array.from(this.allDescriptors.values());
   }

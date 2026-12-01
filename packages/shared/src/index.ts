@@ -4,4 +4,7 @@ export * from './pricing.js';
 export * from './runs.js';
 export * from './resources.js';
 export * from './jobs.js';
+export * from './viewport.js';
+export * from './adapters.js';
+export * from './diagnostics.js';
 export * from './api.js';

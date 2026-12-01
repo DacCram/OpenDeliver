@@ -27,6 +27,7 @@ import {
 import { api, formatCountdown } from '../lib/api';
 import { BasketEditorModal } from './BasketEditorModal';
 import { ApplePayHandoffModal } from './ApplePayHandoffModal';
+import { LiveBrowserViewport } from './LiveBrowserViewport';
 
 interface OrderReviewViewProps {
   run: OrderRunSnapshot | null;
@@ -41,6 +42,8 @@ function getStateBadgeClass(state: OrderRunSnapshot['state']) {
       return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
     case 'awaiting_apple_pay':
       return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
+    case 'awaiting_manual_intervention':
+      return 'bg-amber-500/20 text-amber-300 border-amber-500/40';
     case 'initializing':
       return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
     case 'completed':
@@ -703,6 +706,9 @@ export function OrderReviewView({
           </div>
         </div>
       </div>
+
+      {/* Collapsible Live Browser Viewport (for manual intervention & inspection) */}
+      <LiveBrowserViewport run={run} onRunResumed={onRunUpdated} />
 
       {/* Collapsible Live SSE Execution Log Drawer */}
       <div className="rounded-2xl bg-[#111827] border border-slate-800 overflow-hidden">

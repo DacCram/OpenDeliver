@@ -1,14 +1,17 @@
 import crypto from 'node:crypto';
-import type {
-  ApplyVoucherRequest,
-  BasketItem,
-  GeneratedCodeRecord,
-  OrderRunSnapshot,
-  RunErrorCode,
-  RunLogEvent,
-  StartOrderRunRequest,
-  StepTiming,
-  VoucherRecord
+import {
+  mapNormalizedToViewportPixels,
+  type ApplyVoucherRequest,
+  type BasketItem,
+  type GeneratedCodeRecord,
+  type OrderRunSnapshot,
+  type RunErrorCode,
+  type RunLogEvent,
+  type StartOrderRunRequest,
+  type StepTiming,
+  type ViewportAction,
+  type ViewportFrame,
+  type VoucherRecord
 } from '@opendeliver/shared';
 import {
   AdapterError,
@@ -260,12 +263,16 @@ export class WorkflowOrchestrator {
       return run;
     } catch (err) {
       const { code, message } = this.classifyError(err);
-      await this.sessionContext.closeRunContext(runId);
-      this.livePages.delete(runId);
+      const needsManualIntervention = code === 'CHALLENGE_REQUIRED' || code === 'AUTH_EXPIRED';
 
-      await this.saveAndBroadcast({
+      if (!needsManualIntervention) {
+        await this.sessionContext.closeRunContext(runId);
+        this.livePages.delete(runId);
+      }
+
+      const failedOrPaused = await this.saveAndBroadcast({
         ...run,
-        state: 'failed',
+        state: needsManualIntervention ? 'awaiting_manual_intervention' : 'failed',
         errorCode: code,
         errorMessage: message,
         stepTimings: [
@@ -273,7 +280,17 @@ export class WorkflowOrchestrator {
           this.completeTiming('initialize', startedAtMs, 'failed')
         ]
       });
-      await this.logStep(runId, 'error', 'initialize', message);
+      await this.logStep(
+        runId,
+        needsManualIntervention ? 'warn' : 'error',
+        'initialize',
+        needsManualIntervention
+          ? `${message} Open Live Browser View to intervene, then click Resume Automation.`
+          : message
+      );
+      if (needsManualIntervention) {
+        return failedOrPaused;
+      }
       throw err;
     }
   }
@@ -675,6 +692,122 @@ export class WorkflowOrchestrator {
     });
 
     await this.logStep(runId, 'warn', 'cancel_run', 'Order run cancelled by operator.');
+    return updated;
+  }
+
+  async captureViewportFrame(runId: string): Promise<ViewportFrame> {
+    const run = await this.requireRun(runId);
+    if (this.env.MOCK_MODE) {
+      return this.mockEngine.getViewportFrame(run);
+    }
+
+    const ctx = await this.getLiveContext(run);
+    const buffer = await ctx.page.screenshot({ type: 'jpeg', quality: 65 });
+    const size = ctx.page.viewportSize() ?? {
+      width: this.env.PLAYWRIGHT_VIEWPORT_WIDTH,
+      height: this.env.PLAYWRIGHT_VIEWPORT_HEIGHT
+    };
+
+    return {
+      runId: run.runId,
+      imageDataUri: `data:image/jpeg;base64,${buffer.toString('base64')}`,
+      width: size.width,
+      height: size.height,
+      pageUrl: ctx.page.url(),
+      capturedAt: new Date().toISOString(),
+      mode: 'live',
+      interactive: true
+    };
+  }
+
+  async performViewportAction(runId: string, action: ViewportAction): Promise<ViewportFrame> {
+    const run = await this.requireRun(runId);
+    if (this.env.MOCK_MODE) {
+      const frame = this.mockEngine.applyViewportAction(run, action);
+      await this.logStep(runId, 'info', 'viewport', `Mock viewport action: ${action.type}.`);
+      return frame;
+    }
+
+    const ctx = await this.getLiveContext(run);
+    const size = ctx.page.viewportSize() ?? {
+      width: this.env.PLAYWRIGHT_VIEWPORT_WIDTH,
+      height: this.env.PLAYWRIGHT_VIEWPORT_HEIGHT
+    };
+
+    switch (action.type) {
+      case 'click': {
+        const { x, y } = mapNormalizedToViewportPixels(
+          action.xRatio,
+          action.yRatio,
+          size.width,
+          size.height
+        );
+        await ctx.page.mouse.click(x, y);
+        break;
+      }
+      case 'type': {
+        await ctx.page.keyboard.type(action.text);
+        break;
+      }
+      case 'press': {
+        await ctx.page.keyboard.press(action.key);
+        break;
+      }
+      case 'scroll': {
+        await ctx.page.mouse.wheel(0, action.deltaY);
+        break;
+      }
+      case 'goto': {
+        const parsed = new URL(action.url);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw new AdapterError('INTERNAL_ERROR', 'Only http/https navigation is allowed.');
+        }
+        await ctx.page.goto(parsed.toString(), {
+          waitUntil: 'domcontentloaded',
+          timeout: this.env.PLAYWRIGHT_TIMEOUT_MS
+        });
+        break;
+      }
+      case 'back': {
+        await ctx.page.goBack({ waitUntil: 'domcontentloaded' }).catch(() => undefined);
+        break;
+      }
+      case 'reload': {
+        await ctx.page.reload({ waitUntil: 'domcontentloaded' });
+        break;
+      }
+    }
+
+    await this.persistLiveStorageState(runId).catch(() => undefined);
+    await this.logStep(runId, 'info', 'viewport', `Executed manual viewport action: ${action.type}.`);
+    return this.captureViewportFrame(runId);
+  }
+
+  async resumeOrderRun(runId: string): Promise<OrderRunSnapshot> {
+    const run = await this.requireRun(runId);
+    const startedAtMs = Date.now();
+
+    if (!this.env.MOCK_MODE) {
+      await this.persistLiveStorageState(runId).catch(() => undefined);
+    }
+
+    const updated = await this.saveAndBroadcast({
+      ...run,
+      state: 'review_ready',
+      errorCode: null,
+      errorMessage: null,
+      stepTimings: [
+        ...run.stepTimings,
+        this.completeTiming('resume_manual', startedAtMs, 'success')
+      ]
+    });
+
+    await this.logStep(
+      runId,
+      'success',
+      'resume_manual',
+      'Manual intervention completed. Automation resumed to review_ready.'
+    );
     return updated;
   }
 

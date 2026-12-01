@@ -8,7 +8,7 @@ services:
     disk:
       name: opendeliver-data
       mountPath: /data
-      sizeGB: 1
+      sizeGB: 2
     envVars:
       - key: NODE_ENV
         value: production
@@ -16,8 +16,12 @@ services:
         value: "3000"
       - key: HOST
         value: 0.0.0.0
+      - key: DATA_DIR
+        value: /data
       - key: DATABASE_URL
         value: file:/data/opendeliver.db
+      - key: STORAGE_STATE_DIR
+        value: /data/states
       - key: COOKIE_SECURE
         value: "true"
       - key: MOCK_MODE

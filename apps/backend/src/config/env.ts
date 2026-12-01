@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { z } from 'zod';
 
 const strictBooleanString = (defaultValue: 'true' | 'false') =>
@@ -19,7 +20,8 @@ const EnvSchema = z.object({
   LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
   LOGIN_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
 
-  DATABASE_URL: z.string().min(1).default('file:./data/opendeliver.db'),
+  DATA_DIR: z.string().min(1).default('./data'),
+  DATABASE_URL: z.string().default(''),
 
   DEFAULT_CURRENCY: z.string().min(3).max(3).default('GBP'),
   DEFAULT_DELIVERY_ADDRESS: z.string().min(1).default('10 Example High Street, Demo Town'),
@@ -27,13 +29,14 @@ const EnvSchema = z.object({
   PLAYWRIGHT_HEADLESS: strictBooleanString('true'),
   PLAYWRIGHT_PROXY_URL: z.string().default(''),
   PROXY_URL_TEMPLATE: z.string().default(''),
-  STORAGE_STATE_DIR: z.string().min(1).default('./data/states'),
+  STORAGE_STATE_DIR: z.string().default(''),
   PLAYWRIGHT_VIEWPORT_WIDTH: z.coerce.number().int().positive().default(1280),
   PLAYWRIGHT_VIEWPORT_HEIGHT: z.coerce.number().int().positive().default(800),
   PLAYWRIGHT_LOCALE: z.string().min(1).default('en-GB'),
   PLAYWRIGHT_TIMEZONE: z.string().min(1).default('Europe/London'),
   PLAYWRIGHT_USER_AGENT: z.string().default(''),
   PLAYWRIGHT_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
+  DIAGNOSTIC_IP_CHECK_URL: z.string().url().default('https://api.ipify.org?format=json'),
 
   DELIVERY_ALPHA_BASE_URL: z.string().min(1).default('https://alpha-delivery.example.invalid'),
   DELIVERY_BETA_BASE_URL: z.string().min(1).default('https://beta-eats.example.invalid'),
@@ -63,8 +66,34 @@ const EnvSchema = z.object({
 export type EnvConfig = z.infer<typeof EnvSchema>;
 
 /**
+ * Resolves unified persistent paths from DATA_DIR when DATABASE_URL or STORAGE_STATE_DIR
+ * are left empty, while preserving explicit overrides (e.g., ':memory:' or 'postgres://...').
+ */
+export function resolveStoragePaths(
+  parsed: Pick<EnvConfig, 'DATA_DIR' | 'DATABASE_URL' | 'STORAGE_STATE_DIR'>
+): { dataDir: string; databaseUrl: string; storageStateDir: string } {
+  const dataDir = parsed.DATA_DIR.trim() || './data';
+  const normalizedPosixDir = dataDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  const databaseUrl = parsed.DATABASE_URL.trim()
+    ? parsed.DATABASE_URL.trim()
+    : `file:${normalizedPosixDir}/opendeliver.db`;
+  const storageStateDir = parsed.STORAGE_STATE_DIR.trim()
+    ? parsed.STORAGE_STATE_DIR.trim()
+    : path.join(dataDir, 'states');
+
+  return { dataDir, databaseUrl, storageStateDir };
+}
+
+/**
  * Parse and validate environment variables into a strongly typed EnvConfig.
  */
 export function parseEnv(source: NodeJS.ProcessEnv = process.env): EnvConfig {
-  return EnvSchema.parse(source);
+  const parsed = EnvSchema.parse(source);
+  const resolved = resolveStoragePaths(parsed);
+  return {
+    ...parsed,
+    DATA_DIR: resolved.dataDir,
+    DATABASE_URL: resolved.databaseUrl,
+    STORAGE_STATE_DIR: resolved.storageStateDir
+  };
 }

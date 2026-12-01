@@ -21,6 +21,8 @@ FROM node:22-bookworm-slim AS runner
 
 WORKDIR /app
 
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/backend/package.json apps/backend/
@@ -28,7 +30,7 @@ COPY apps/frontend/package.json apps/frontend/
 
 RUN npm ci --omit=dev && npm cache clean --force
 
-RUN npx patchright install --with-deps chromium
+RUN npx patchright install --with-deps chromium && chmod -R o+rx /ms-playwright
 
 COPY --from=builder /app/packages/shared/dist packages/shared/dist
 COPY --from=builder /app/apps/backend/dist apps/backend/dist
@@ -36,11 +38,14 @@ COPY --from=builder /app/apps/frontend/dist apps/frontend/dist
 COPY --from=builder /app/apps/backend/selectors apps/backend/selectors
 COPY --from=builder /app/apps/backend/drizzle apps/backend/drizzle
 
-RUN mkdir -p /data/states
+RUN mkdir -p /data/states && chown -R node:node /app /data
+
+USER node
 
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV HOST=0.0.0.0
+ENV DATA_DIR=/data
 ENV DATABASE_URL=file:/data/opendeliver.db
 ENV STORAGE_STATE_DIR=/data/states
 

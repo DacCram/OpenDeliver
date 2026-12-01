@@ -5,6 +5,7 @@ import {
   StartOrderRunRequestSchema,
   UpdateBasketRequestSchema,
   UpdateCutleryRequestSchema,
+  ViewportActionSchema,
   type RunDetailResponse,
   type RunsListResponse
 } from '@opendeliver/shared';
@@ -148,6 +149,40 @@ export function registerRunRoutes(
     { preHandler: requireOwnerAuth },
     async (request) => {
       const run = await orchestrator.cancelOrderRun(request.params.runId);
+      return { run };
+    }
+  );
+
+  app.get<{ Params: { runId: string } }>(
+    '/api/runs/:runId/viewport/frame',
+    { preHandler: requireOwnerAuth },
+    async (request) => {
+      const frame = await orchestrator.captureViewportFrame(request.params.runId);
+      return { frame };
+    }
+  );
+
+  app.post<{ Params: { runId: string } }>(
+    '/api/runs/:runId/viewport/action',
+    { preHandler: requireOwnerAuth },
+    async (request, reply) => {
+      const parsed = ViewportActionSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid viewport action payload',
+          details: parsed.error.flatten()
+        });
+      }
+      const frame = await orchestrator.performViewportAction(request.params.runId, parsed.data);
+      return { frame };
+    }
+  );
+
+  app.post<{ Params: { runId: string } }>(
+    '/api/runs/:runId/resume',
+    { preHandler: requireOwnerAuth },
+    async (request) => {
+      const run = await orchestrator.resumeOrderRun(request.params.runId);
       return { run };
     }
   );

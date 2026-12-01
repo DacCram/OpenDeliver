@@ -22,6 +22,15 @@ export interface ModuleStateRecord {
   updatedAt: string;
 }
 
+export interface StoredAdapterConfig {
+  adapterId: string;
+  displayName: string;
+  baseUrl: string;
+  enabled: boolean;
+  selectorOverrides: Record<string, unknown>;
+  updatedAt: string;
+}
+
 interface VoucherRow {
   id: string;
   code: string;
@@ -727,5 +736,97 @@ export class OpenDeliverRepository {
       [id]
     );
     return row ? mapGeneratedCode(row) : null;
+  }
+
+  // ==================== Adapter Config Overrides ====================
+
+  async listAdapterConfigs(): Promise<StoredAdapterConfig[]> {
+    const rows = await this.queryAll<{
+      adapter_id: string;
+      display_name: string;
+      base_url: string;
+      enabled: boolean | number;
+      selector_overrides_json: string;
+      updated_at: string;
+    }>(`SELECT * FROM adapter_configs ORDER BY adapter_id ASC`);
+
+    return rows.map((row) => ({
+      adapterId: row.adapter_id,
+      displayName: row.display_name,
+      baseUrl: row.base_url,
+      enabled: toBool(row.enabled),
+      selectorOverrides: JSON.parse(row.selector_overrides_json || '{}') as Record<string, unknown>,
+      updatedAt: row.updated_at
+    }));
+  }
+
+  async getAdapterConfig(adapterId: string): Promise<StoredAdapterConfig | null> {
+    const row = await this.queryOne<{
+      adapter_id: string;
+      display_name: string;
+      base_url: string;
+      enabled: boolean | number;
+      selector_overrides_json: string;
+      updated_at: string;
+    }>(`SELECT * FROM adapter_configs WHERE adapter_id = ?`, [adapterId]);
+
+    if (!row) {
+      return null;
+    }
+
+    return {
+      adapterId: row.adapter_id,
+      displayName: row.display_name,
+      baseUrl: row.base_url,
+      enabled: toBool(row.enabled),
+      selectorOverrides: JSON.parse(row.selector_overrides_json || '{}') as Record<string, unknown>,
+      updatedAt: row.updated_at
+    };
+  }
+
+  async upsertAdapterConfig(record: StoredAdapterConfig): Promise<StoredAdapterConfig> {
+    const existing = await this.getAdapterConfig(record.adapterId);
+    const json = JSON.stringify(record.selectorOverrides);
+
+    if (existing) {
+      await this.execute(
+        `UPDATE adapter_configs
+         SET display_name = ?, base_url = ?, enabled = ?, selector_overrides_json = ?, updated_at = ?
+         WHERE adapter_id = ?`,
+        [
+          record.displayName,
+          record.baseUrl,
+          this.boolParam(record.enabled),
+          json,
+          record.updatedAt,
+          record.adapterId
+        ]
+      );
+    } else {
+      await this.execute(
+        `INSERT INTO adapter_configs (
+          adapter_id, display_name, base_url, enabled, selector_overrides_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          record.adapterId,
+          record.displayName,
+          record.baseUrl,
+          this.boolParam(record.enabled),
+          json,
+          record.updatedAt
+        ]
+      );
+    }
+
+    return record;
+  }
+
+  async deleteAdapterConfig(adapterId: string): Promise<boolean> {
+    const existing = await this.getAdapterConfig(adapterId);
+    if (!existing) {
+      return false;
+    }
+    await this.execute(`DELETE FROM adapter_configs WHERE adapter_id = ?`, [adapterId]);
+    return true;
   }
 }

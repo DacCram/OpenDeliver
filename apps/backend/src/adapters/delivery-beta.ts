@@ -7,7 +7,11 @@ import { loadSelectorMap, type SelectorMap } from './selector-loader.js';
  * Playwright merchant adapter for Delivery Beta.
  */
 export class DeliveryBetaAdapter extends BasePlaywrightAdapter {
-  readonly descriptor: ModuleDescriptor = {
+  protected readonly defaultDisplayName = 'Delivery Beta';
+  protected readonly defaultBaseUrl: string;
+  protected readonly defaultSelectors: SelectorMap;
+
+  descriptor: ModuleDescriptor = {
     id: 'delivery-beta',
     name: 'Delivery Beta',
     archetype: 'order-workflow',
@@ -19,13 +23,15 @@ export class DeliveryBetaAdapter extends BasePlaywrightAdapter {
     enabled: true
   };
 
-  protected readonly baseUrl: string;
-  protected readonly selectors: SelectorMap;
+  protected baseUrl: string;
+  protected selectors: SelectorMap;
 
   constructor(env: EnvConfig) {
     super();
-    this.baseUrl = env.DELIVERY_BETA_BASE_URL ?? 'https://beta-eats.example.invalid';
-    this.selectors = loadSelectorMap('delivery-beta');
+    this.defaultBaseUrl = env.DELIVERY_BETA_BASE_URL ?? 'https://beta-eats.example.invalid';
+    this.defaultSelectors = loadSelectorMap('delivery-beta');
+    this.baseUrl = this.defaultBaseUrl;
+    this.selectors = this.defaultSelectors;
   }
 
   protected getFallbackRestaurants(): RestaurantOption[] {

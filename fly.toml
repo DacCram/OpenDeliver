@@ -8,7 +8,9 @@ primary_region = "lhr"
   NODE_ENV = "production"
   PORT = "3000"
   HOST = "0.0.0.0"
+  DATA_DIR = "/data"
   DATABASE_URL = "file:/data/opendeliver.db"
+  STORAGE_STATE_DIR = "/data/states"
   COOKIE_SECURE = "true"
   PLAYWRIGHT_HEADLESS = "true"
 
@@ -31,6 +33,6 @@ primary_region = "lhr"
   destination = "/data"
 
 [[vm]]
-  memory = "1gb"
+  memory = "2gb"
   cpu_kind = "shared"
-  cpus = 1
+  cpus = 2

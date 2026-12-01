@@ -9,6 +9,7 @@ import {
 export const RunStateSchema = z.enum([
   'initializing',
   'review_ready',
+  'awaiting_manual_intervention',
   'awaiting_apple_pay',
   'completed',
   'cancelled',

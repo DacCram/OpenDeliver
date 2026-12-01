@@ -84,3 +84,41 @@ export function loadSelectorMap(adapterId: string): SelectorMap {
   const parsed: unknown = JSON.parse(raw);
   return SelectorMapSchema.parse(parsed);
 }
+
+/**
+ * Deep-merges DB selector overrides onto disk defaults and validates with SelectorMapSchema.
+ */
+export function mergeSelectorOverrides(
+  defaults: SelectorMap,
+  overrides: Record<string, unknown>
+): SelectorMap {
+  const overrideUrls =
+    overrides.urls && typeof overrides.urls === 'object' && !Array.isArray(overrides.urls)
+      ? (overrides.urls as Record<string, unknown>)
+      : {};
+  const overrideOnboarding =
+    overrides.onboarding &&
+    typeof overrides.onboarding === 'object' &&
+    !Array.isArray(overrides.onboarding)
+      ? (overrides.onboarding as Record<string, unknown>)
+      : {};
+
+  const merged: Record<string, unknown> = {
+    ...defaults,
+    ...overrides,
+    urls: {
+      ...defaults.urls,
+      ...overrideUrls
+    },
+    ...(defaults.onboarding || Object.keys(overrideOnboarding).length > 0
+      ? {
+          onboarding: {
+            ...(defaults.onboarding ?? {}),
+            ...overrideOnboarding
+          }
+        }
+      : {})
+  };
+
+  return SelectorMapSchema.parse(merged);
+}

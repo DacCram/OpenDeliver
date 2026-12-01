@@ -109,15 +109,34 @@ docker compose up --build -d
 
 ---
 
+### Settings, Adapter Overrides & Diagnostics
+- Open the **Settings** tab in the PWA to:
+  - Run 1-click **System & Provider Diagnostics** (Browser & Proxy exit IP check, IMAP login/mailbox check, REST OTP endpoint reachability) with masked config indicators.
+  - Rename adapter display labels, set target base URLs, edit/validate JSON selector overrides inline, import/export JSON selector maps, or reset to disk defaults without restarting the server.
+
+### Human-in-the-Loop Live Browser View
+- Inside **Order Review**, expand **Live Browser View** at any time (or automatically when a challenge/verification screen pauses the run) to tap/click coordinates, type text, press keys (`Enter`, `Tab`, `Esc`), scroll, and click **Resume Automation**.
+
+---
+
 ## Cloud Deployment (Persistent Containers)
 
-OpenDeliver requires a persistent container runtime with disk storage for SQLite (or an external PostgreSQL database) and Playwright Chromium OS dependencies. **Do not deploy to serverless/stateless functions.**
+OpenDeliver requires a persistent container runtime with at least **2 GB RAM** (to run Patchright Chromium reliably) and a `/data` volume for SQLite + encrypted `storageState` files. **Do not deploy to serverless/stateless functions.**
 
 ### Fly.io
-Configured via `fly.toml`:
+Configured via `fly.toml` (`2gb` VM, `DATA_DIR=/data`, `/data` volume mount):
 ```bash
 fly launch --no-deploy
 fly volumes create opendeliver_data --size 1 --region lhr
+fly secrets set OWNER_ACCESS_SECRET="..." SESSION_SECRET="..."
+fly deploy
+```
+
+### Railway
+Configured via `railway.json`:
+1. Create a new project from your GitHub repo (uses `Dockerfile`).
+2. Attach a persistent **Volume** mounted at `/data`.
+3. Set `DATA_DIR=/data`, `COOKIE_SECURE=true`, `MOCK_MODE=false`, `OWNER_ACCESS_SECRET`, and `SESSION_SECRET` in Variables, and ensure at least **2 GB** memory is allocated.
 fly secrets set OWNER_ACCESS_SECRET="your-random-secret" SESSION_SECRET="your-random-hex" MOCK_MODE="false"
 fly deploy
 ```

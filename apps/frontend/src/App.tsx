@@ -17,6 +17,7 @@ import { ResourcePoolView } from './components/ResourcePoolView';
 import { CodeWorkflowView } from './components/CodeWorkflowView';
 import { VoucherVaultView } from './components/VoucherVaultView';
 import { RunHistoryView } from './components/RunHistoryView';
+import { SettingsAdaptersView } from './components/SettingsAdaptersView';
 
 export default function App() {
   const [session, setSession] = useState<AuthSessionResponse | null>(null);
@@ -212,6 +213,14 @@ export default function App() {
           onSelectRun={(run) => {
             setActiveRun(run);
             setActiveTab('review');
+          }}
+        />
+      )}
+
+      {activeTab === 'settings' && (
+        <SettingsAdaptersView
+          onAdaptersChanged={() => {
+            api.getModules().then((m) => setModules(m.modules)).catch(() => {});
           }}
         />
       )}

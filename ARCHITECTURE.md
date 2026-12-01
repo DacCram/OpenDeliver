@@ -66,6 +66,9 @@ In production (`NODE_ENV=production`), `apps/backend` serves the compiled `apps/
 - **`IInboxClient`**: Pluggable verification message/OTP extractor with `ImapInboxClient` (`imapflow` + configurable regex), `WebhookInboxClient`, `RestOtpClient` (fully `.env`-driven request/poll/release OTP client with bounded backoff and guaranteed release), and `MockInboxClient`.
 - **`IMerchantAdapter`, `JsonStepExecutor` & External JSON Selectors**: Site-specific URLs (from env) and DOM selectors (from `apps/backend/selectors/*.selectors.json`, validated with Zod) are strictly isolated per adapter and executed via `JsonStepExecutor`.
 - **Live Apple Pay Capture**: `capturePaymentHandoff` waits for the payment modal/QR canvas selector, captures a cropped PNG encoded as a base64 data URI, and streams it to the frontend (`ApplePayHandoffModal`) with on-demand refresh (`POST /api/runs/:runId/apple-pay/refresh`).
+- **Human-in-the-Loop Live Browser Viewport**: When a live run encounters `CHALLENGE_REQUIRED` or `AUTH_EXPIRED`, `WorkflowOrchestrator` pauses in `awaiting_manual_intervention` with the browser context kept alive so the operator can inspect JPEG frames (`GET /api/runs/:runId/viewport/frame`), forward clicks/typing/keys/scrolls (`POST /api/runs/:runId/viewport/action`), and click **Resume Automation** (`POST /api/runs/:runId/resume`).
+- **DB-Backed Adapter & Selector Overrides**: `adapter_configs` stores runtime overrides (`displayName`, `baseUrl`, `enabled`, `selectorOverridesJson`) that merge on top of disk JSON defaults via `mergeSelectorOverrides` without restarting the server.
+- **Provider Diagnostics & Unified `DATA_DIR`**: `DiagnosticsService` (`/api/diagnostics/*`) provides 1-click browser/proxy, IMAP, and REST OTP checks with strict secret masking. `DATA_DIR` unifies SQLite (`$DATA_DIR/opendeliver.db`) and encrypted state (`$DATA_DIR/states`) on a single `/data` cloud volume.
 
 ## 7. Decoupled `VoucherService` & Personal Voucher Vault
 

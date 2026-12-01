@@ -2,12 +2,15 @@ import crypto from 'node:crypto';
 import {
   calculatePricingBreakdown,
   detectTotalDrift,
+  mapNormalizedToViewportPixels,
   type ApplePayHandoffPayload,
   type BasketItem,
   type GeneratedCodeRecord,
   type OrderRunSnapshot,
   type PricingBreakdown,
   type RestaurantOption,
+  type ViewportAction,
+  type ViewportFrame,
   type VoucherMode,
   type VoucherRecord
 } from '@opendeliver/shared';
@@ -231,6 +234,14 @@ function buildMockCatalog(adapterId: string): MockCatalog {
   };
 }
 
+interface MockViewportState {
+  pageUrl: string;
+  scrollY: number;
+  lastActionLabel: string;
+  lastClick: { x: number; y: number } | null;
+  typedText: string;
+}
+
 /**
  * Deterministic MOCK_MODE simulation engine.
  * Strictly isolated from browser-driver.ts and SessionContextService.
@@ -238,9 +249,105 @@ function buildMockCatalog(adapterId: string): MockCatalog {
 export class MockEngine {
   private readonly voucherService: VoucherService;
   private readonly driftSimulatedRuns = new Set<string>();
+  private readonly viewportStates = new Map<string, MockViewportState>();
 
   constructor(voucherService: VoucherService) {
     this.voucherService = voucherService;
+  }
+
+  private getOrInitViewportState(run: OrderRunSnapshot): MockViewportState {
+    const existing = this.viewportStates.get(run.runId);
+    if (existing) {
+      return existing;
+    }
+    const created: MockViewportState = {
+      pageUrl: `https://mock-merchant.opendeliver.local/${run.adapterId}/checkout?run=${run.runId}`,
+      scrollY: 0,
+      lastActionLabel: 'Initial mock checkout viewport ready',
+      lastClick: null,
+      typedText: ''
+    };
+    this.viewportStates.set(run.runId, created);
+    return created;
+  }
+
+  getViewportFrame(run: OrderRunSnapshot): ViewportFrame {
+    const state = this.getOrInitViewportState(run);
+    const width = 960;
+    const height = 600;
+    const clickCircle = state.lastClick
+      ? `<circle cx="${state.lastClick.x}" cy="${state.lastClick.y}" r="14" fill="none" stroke="#34d399" stroke-width="3"/><circle cx="${state.lastClick.x}" cy="${state.lastClick.y}" r="4" fill="#34d399"/>`
+      : '';
+    const safeUrl = state.pageUrl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const safeAction = state.lastActionLabel.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const safeTyped = state.typedText.slice(0, 48).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  <rect width="100%" height="100%" fill="#0b1220"/>
+  <rect x="24" y="20" width="912" height="44" rx="10" fill="#111827" stroke="#1f2937"/>
+  <text x="44" y="47" fill="#38bdf8" font-family="monospace" font-size="15">${safeUrl}</text>
+  <rect x="24" y="84" width="912" height="492" rx="14" fill="#0f172a" stroke="#1e293b"/>
+  <text x="52" y="132" fill="#f8fafc" font-family="sans-serif" font-size="24" font-weight="bold">${run.adapterName} — Interactive Mock Viewport</text>
+  <text x="52" y="166" fill="#94a3b8" font-family="sans-serif" font-size="16">Restaurant: ${run.restaurantName} | Scroll Y: ${state.scrollY}px</text>
+  <rect x="52" y="196" width="856" height="90" rx="10" fill="#111827" stroke="#334155"/>
+  <text x="72" y="232" fill="#34d399" font-family="monospace" font-size="15">Last Action: ${safeAction}</text>
+  <text x="72" y="262" fill="#cbd5e1" font-family="monospace" font-size="14">Input Buffer: ${safeTyped || '(empty)'}</text>
+  <rect x="52" y="316" width="260" height="54" rx="10" fill="#10b981"/>
+  <text x="96" y="349" fill="#022c22" font-family="sans-serif" font-size="16" font-weight="bold">Continue Checkout</text>
+  ${clickCircle}
+</svg>`;
+
+    return {
+      runId: run.runId,
+      imageDataUri: `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`,
+      width,
+      height,
+      pageUrl: state.pageUrl,
+      capturedAt: new Date().toISOString(),
+      mode: 'mock',
+      interactive: true
+    };
+  }
+
+  applyViewportAction(run: OrderRunSnapshot, action: ViewportAction): ViewportFrame {
+    const state = this.getOrInitViewportState(run);
+    switch (action.type) {
+      case 'click': {
+        const coords = mapNormalizedToViewportPixels(action.xRatio, action.yRatio, 960, 600);
+        state.lastClick = coords;
+        state.lastActionLabel = `Click at (${coords.x}, ${coords.y})`;
+        break;
+      }
+      case 'type': {
+        state.typedText = action.text;
+        state.lastActionLabel = `Typed "${action.text.slice(0, 24)}"`;
+        break;
+      }
+      case 'press': {
+        state.lastActionLabel = `Pressed key ${action.key}`;
+        break;
+      }
+      case 'scroll': {
+        state.scrollY = Math.max(0, state.scrollY + Math.round(action.deltaY));
+        state.lastActionLabel = `Scrolled deltaY=${action.deltaY}`;
+        break;
+      }
+      case 'goto': {
+        state.pageUrl = action.url;
+        state.scrollY = 0;
+        state.lastActionLabel = `Navigated to ${action.url}`;
+        break;
+      }
+      case 'back': {
+        state.lastActionLabel = 'Navigated back';
+        break;
+      }
+      case 'reload': {
+        state.lastActionLabel = 'Reloaded mock viewport';
+        break;
+      }
+    }
+    return this.getViewportFrame(run);
   }
 
   initializeRun(params: {

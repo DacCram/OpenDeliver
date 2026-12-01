@@ -15,10 +15,13 @@ services:
       OWNER_ACCESS_SECRET: ${OWNER_ACCESS_SECRET:-change-me-to-a-long-random-passphrase}
       SESSION_SECRET: ${SESSION_SECRET:-change-me-to-a-32-char-random-hex-secret}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      DATA_DIR: /data
       DATABASE_URL: ${DATABASE_URL:-file:/data/opendeliver.db}
+      STORAGE_STATE_DIR: /data/states
       DEFAULT_CURRENCY: ${DEFAULT_CURRENCY:-GBP}
       DEFAULT_DELIVERY_ADDRESS: ${DEFAULT_DELIVERY_ADDRESS:-10 Example High Street, Demo Town}
       INBOX_PROVIDER: ${INBOX_PROVIDER:-mock}
+    mem_limit: 2g
     stop_grace_period: 20s
     restart: unless-stopped
     healthcheck:

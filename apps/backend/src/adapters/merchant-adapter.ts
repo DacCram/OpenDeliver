@@ -1,6 +1,7 @@
 import {
   calculatePricingBreakdown,
   detectTotalDrift,
+  type AdapterConfigRecord,
   type ApplePayHandoffPayload,
   type BasketItem,
   type ModuleDescriptor,
@@ -12,7 +13,7 @@ import {
 import type { Page } from '../engine/browser-driver.js';
 import type { IInboxClient } from '../providers/inbox-client.js';
 import { JsonStepExecutor, StepExecutionError } from './json-step-executor.js';
-import type { SelectorMap } from './selector-loader.js';
+import { mergeSelectorOverrides, type SelectorMap } from './selector-loader.js';
 
 export class AdapterError extends Error {
   readonly code: RunErrorCode;
@@ -44,7 +45,16 @@ export interface AdapterInitResult {
 }
 
 export interface IMerchantAdapter {
-  readonly descriptor: ModuleDescriptor;
+  descriptor: ModuleDescriptor;
+  getAdapterConfigSnapshot(): AdapterConfigRecord;
+  applyRuntimeOverride(override: {
+    displayName: string;
+    baseUrl: string;
+    enabled: boolean;
+    selectorOverrides: Record<string, unknown>;
+    updatedAt: string;
+  }): void;
+  resetRuntimeOverride(): void;
   initializeSession(
     ctx: AdapterSessionContext,
     restaurantId?: string
@@ -75,11 +85,69 @@ export interface IMerchantAdapter {
  * powered by externalized JSON selector maps and classifying errors cleanly.
  */
 export abstract class BasePlaywrightAdapter implements IMerchantAdapter {
-  abstract readonly descriptor: ModuleDescriptor;
-  protected abstract readonly baseUrl: string;
-  protected abstract readonly selectors: SelectorMap;
+  abstract descriptor: ModuleDescriptor;
+  protected abstract readonly defaultDisplayName: string;
+  protected abstract readonly defaultBaseUrl: string;
+  protected abstract readonly defaultSelectors: SelectorMap;
+  protected abstract baseUrl: string;
+  protected abstract selectors: SelectorMap;
+  protected selectorOverrides: Record<string, unknown> = {};
+  protected hasCustomOverride = false;
+  protected configUpdatedAt = new Date().toISOString();
   protected abstract getFallbackRestaurants(): RestaurantOption[];
   protected abstract getPoolVouchers(): VoucherRecord[];
+
+  getAdapterConfigSnapshot(): AdapterConfigRecord {
+    return {
+      adapterId: this.descriptor.id,
+      displayName: this.descriptor.name,
+      baseUrl: this.baseUrl,
+      enabled: this.descriptor.enabled,
+      defaultDisplayName: this.defaultDisplayName,
+      defaultBaseUrl: this.defaultBaseUrl,
+      defaultSelectors: this.defaultSelectors as unknown as Record<string, unknown>,
+      selectorOverrides: this.selectorOverrides,
+      effectiveSelectors: this.selectors as unknown as Record<string, unknown>,
+      hasCustomOverride: this.hasCustomOverride,
+      updatedAt: this.configUpdatedAt
+    };
+  }
+
+  applyRuntimeOverride(override: {
+    displayName: string;
+    baseUrl: string;
+    enabled: boolean;
+    selectorOverrides: Record<string, unknown>;
+    updatedAt: string;
+  }): void {
+    const mergedSelectors = mergeSelectorOverrides(
+      this.defaultSelectors,
+      override.selectorOverrides
+    );
+    this.descriptor = {
+      ...this.descriptor,
+      name: override.displayName,
+      enabled: override.enabled
+    };
+    this.baseUrl = override.baseUrl;
+    this.selectors = mergedSelectors;
+    this.selectorOverrides = override.selectorOverrides;
+    this.hasCustomOverride = true;
+    this.configUpdatedAt = override.updatedAt;
+  }
+
+  resetRuntimeOverride(): void {
+    this.descriptor = {
+      ...this.descriptor,
+      name: this.defaultDisplayName,
+      enabled: true
+    };
+    this.baseUrl = this.defaultBaseUrl;
+    this.selectors = this.defaultSelectors;
+    this.selectorOverrides = {};
+    this.hasCustomOverride = false;
+    this.configUpdatedAt = new Date().toISOString();
+  }
 
   private createExecutor(timeoutMs?: number): JsonStepExecutor {
     return new JsonStepExecutor({

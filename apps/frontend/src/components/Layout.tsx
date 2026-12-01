@@ -6,13 +6,21 @@ import {
   KeyRound,
   LayoutGrid,
   LogOut,
+  Settings,
   ShoppingBag,
   Ticket,
   Zap
 } from 'lucide-react';
 import type { AuthSessionResponse, SystemStatusResponse } from '@opendeliver/shared';
 
-export type NavTab = 'modules' | 'review' | 'pools' | 'codes' | 'vouchers' | 'history';
+export type NavTab =
+  | 'modules'
+  | 'review'
+  | 'pools'
+  | 'codes'
+  | 'vouchers'
+  | 'history'
+  | 'settings';
 
 interface LayoutProps {
   session: AuthSessionResponse;
@@ -36,7 +44,8 @@ const NAV_ITEMS: Array<{
   { id: 'pools', label: 'Pools & Inbox', shortLabel: 'Pools', icon: Boxes },
   { id: 'codes', label: 'Code Workflows', shortLabel: 'Codes', icon: Zap },
   { id: 'vouchers', label: 'Voucher Vault', shortLabel: 'Vault', icon: Ticket },
-  { id: 'history', label: 'Runs & Jobs', shortLabel: 'History', icon: Clock }
+  { id: 'history', label: 'Runs & Jobs', shortLabel: 'History', icon: Clock },
+  { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings }
 ];
 
 export function Layout({
@@ -162,7 +171,7 @@ export function Layout({
       </div>
 
       {/* Mobile Bottom Tab Bar */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[#0b101b]/95 backdrop-blur border-t border-slate-800 grid grid-cols-6">
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[#0b101b]/95 backdrop-blur border-t border-slate-800 grid grid-cols-7 pb-[env(safe-area-inset-bottom)]">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;

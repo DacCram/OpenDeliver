@@ -83,3 +83,12 @@ export const generatedCodes = pgTable('generated_codes', {
   savedToVaultId: text('saved_to_vault_id'),
   createdAt: text('created_at').notNull()
 });
+
+export const adapterConfigs = pgTable('adapter_configs', {
+  adapterId: text('adapter_id').primaryKey(),
+  displayName: text('display_name').notNull(),
+  baseUrl: text('base_url').notNull(),
+  enabled: boolean('enabled').notNull().default(true),
+  selectorOverridesJson: text('selector_overrides_json').notNull().default('{}'),
+  updatedAt: text('updated_at').notNull()
+});

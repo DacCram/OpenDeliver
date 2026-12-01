@@ -1,9 +1,13 @@
 import type {
+  AdapterConfigRecord,
+  AdaptersListResponse,
   ApplyVoucherRequest,
   AuthSessionResponse,
   ChangeRestaurantRequest,
   CreateResourceItemInput,
   CreateVoucherInput,
+  DiagnosticCheckResult,
+  DiagnosticsSummaryResponse,
   GeneratedCodeRecord,
   GeneratedCodesResponse,
   InboxMessagesResponse,
@@ -18,9 +22,12 @@ import type {
   ScheduledJobsResponse,
   StartOrderRunRequest,
   SystemStatusResponse,
+  UpdateAdapterConfigRequest,
   UpdateBasketRequest,
   UpdateCutleryRequest,
   UpdateVoucherInput,
+  ViewportAction,
+  ViewportFrame,
   VoucherRecord,
   VouchersListResponse
 } from '@opendeliver/shared';
@@ -140,6 +147,37 @@ export const api = {
     request<{ run: OrderRunSnapshot }>(`/api/runs/${encodeURIComponent(runId)}/cancel`, {
       method: 'POST'
     }),
+  getViewportFrame: (runId: string) =>
+    request<{ frame: ViewportFrame }>(`/api/runs/${encodeURIComponent(runId)}/viewport/frame`),
+  sendViewportAction: (runId: string, action: ViewportAction) =>
+    request<{ frame: ViewportFrame }>(`/api/runs/${encodeURIComponent(runId)}/viewport/action`, {
+      method: 'POST',
+      body: JSON.stringify(action)
+    }),
+  resumeRun: (runId: string) =>
+    request<{ run: OrderRunSnapshot }>(`/api/runs/${encodeURIComponent(runId)}/resume`, {
+      method: 'POST'
+    }),
+
+  // Adapters & Diagnostics
+  getAdapters: () => request<AdaptersListResponse>('/api/adapters'),
+  updateAdapter: (adapterId: string, body: UpdateAdapterConfigRequest) =>
+    request<{ adapter: AdapterConfigRecord }>(`/api/adapters/${encodeURIComponent(adapterId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body)
+    }),
+  resetAdapter: (adapterId: string) =>
+    request<{ adapter: AdapterConfigRecord }>(
+      `/api/adapters/${encodeURIComponent(adapterId)}/reset`,
+      { method: 'POST' }
+    ),
+  getDiagnosticsSummary: () => request<DiagnosticsSummaryResponse>('/api/diagnostics/summary'),
+  runBrowserDiagnostic: () =>
+    request<{ result: DiagnosticCheckResult }>('/api/diagnostics/browser', { method: 'POST' }),
+  runImapDiagnostic: () =>
+    request<{ result: DiagnosticCheckResult }>('/api/diagnostics/imap', { method: 'POST' }),
+  runOtpDiagnostic: () =>
+    request<{ result: DiagnosticCheckResult }>('/api/diagnostics/otp', { method: 'POST' }),
 
   // Resource Pools & Inbox
   getResources: (poolModuleId?: string) => {

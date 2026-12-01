@@ -17,18 +17,21 @@ import { SessionContextService } from './engine/session-context.js';
 import { EncryptedStorageStateStore } from './engine/storage-state-store.js';
 import { WorkflowOrchestrator } from './engine/workflow-orchestrator.js';
 import { createInboxClient } from './providers/inbox-client.js';
+import { DiagnosticsService } from './services/diagnostics-service.js';
 import { VoucherService } from './services/voucher-service.js';
 import { createDefaultRegistry } from './plugins/registry.js';
 import { registerHealthRoutes } from './routes/health.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerSystemRoutes } from './routes/system.js';
 import { registerModuleRoutes } from './routes/modules.js';
+import { registerAdapterRoutes } from './routes/adapters.js';
 import { registerRunRoutes } from './routes/runs.js';
 import { registerVoucherRoutes } from './routes/vouchers.js';
 import { registerResourceRoutes } from './routes/resources.js';
 import { registerInboxRoutes } from './routes/inbox.js';
 import { registerCodeRoutes } from './routes/codes.js';
 import { registerJobRoutes } from './routes/jobs.js';
+import { registerDiagnosticsRoutes } from './routes/diagnostics.js';
 
 export interface AppContext {
   app: FastifyInstance;
@@ -79,6 +82,21 @@ export async function buildApp(options?: { env?: EnvConfig }): Promise<AppContex
   const storageStateStore = new EncryptedStorageStateStore(env);
   const voucherService = new VoucherService(repo);
   const registry = createDefaultRegistry(env);
+
+  const savedAdapterConfigs = await repo.listAdapterConfigs();
+  for (const cfg of savedAdapterConfigs) {
+    const adapter = registry.getOrderWorkflow(cfg.adapterId);
+    if (adapter) {
+      try {
+        adapter.applyRuntimeOverride(cfg);
+        registry.syncOrderWorkflowDescriptor(cfg.adapterId);
+      } catch {
+        // Ignore corrupted override row so startup remains resilient
+      }
+    }
+  }
+
+  const diagnostics = new DiagnosticsService(env, db, sessionContextService);
   const inboxClient = createInboxClient(env);
   const orchestrator = new WorkflowOrchestrator({
     env,
@@ -114,12 +132,14 @@ export async function buildApp(options?: { env?: EnvConfig }): Promise<AppContex
     requireOwnerAuth
   });
   registerModuleRoutes(app, { registry, repo, requireOwnerAuth });
+  registerAdapterRoutes(app, { registry, repo, requireOwnerAuth });
   registerRunRoutes(app, { repo, orchestrator, eventBroker, requireOwnerAuth });
   registerVoucherRoutes(app, { voucherService, requireOwnerAuth });
   registerResourceRoutes(app, { repo, requireOwnerAuth });
   registerInboxRoutes(app, { env, inboxClient, requireOwnerAuth });
   registerCodeRoutes(app, { repo, orchestrator, voucherService, requireOwnerAuth });
   registerJobRoutes(app, { repo, scheduler, requireOwnerAuth });
+  registerDiagnosticsRoutes(app, { diagnostics, requireOwnerAuth });
 
   if (env.NODE_ENV === 'production') {
     const frontendDistDir = path.resolve(currentDir, '../../frontend/dist');
